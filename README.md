@@ -1,92 +1,234 @@
 <!-- player-guide -->
-# Rain World Slugchat · v0.1.0 Public Alpha
+# Rain World Slugchat
 
-[下载安装包 · Download for Windows](https://github.com/chc-cyber/Rain-World-Slugchat/releases/tag/v0.1.0) · 请下载 Slugchat ZIP，GitHub 自动生成的 Source code 包不含编译好的插件。
+**和 AI 一起玩《雨世界》。** 你可以带它穿过管道，也可以约好分头找食物，雨来之前在避难所碰头。
 
-Play Rain World alongside an AI companion via MCP, or watch an AI explore on its own. Requires Rain World, Downpour with Jolly Co-op, Python 3.11 and an MCP client. Back up your save before playing.
+Play Rain World with an AI companion, or let the AI take P1 while you watch.
 
-> 默认连接提供六个工具。要使用七工具模式，请为角色 MCP 进程设置 `SLUGCHAT_EXPERIMENTAL_OBSERVE=1` 并重启，确认列表中多出只读的 `observe`。使用 `wait_event(view="role")` 获取角色视图。
+[下载 v0.1.0 Public Alpha · Windows](https://github.com/chc-cyber/Rain-World-Slugchat/releases/download/v0.1.0/Slugchat-v0.1.0-alpha-1ae3e61266e0.zip) · [版本说明](https://github.com/chc-cyber/Rain-World-Slugchat/releases/tag/v0.1.0) · [反馈问题](https://github.com/chc-cyber/Rain-World-Slugchat/issues)
 
-让 AI 在剧情里当 P2，和你一起找食物、赶在雨前回避难所。也可以让 AI 独自操控 P1。极端地形、主动救援和双 AI 通关仍在实验中。建议先备份存档，用空闲槽试玩。本次发行版本为 v0.1.0，Remix 里的 Slugchat 主插件沿用内部版本 0.4.9。
+## 选择玩法
 
-## Install and play
+| 玩法 | 你 | AI |
+| --- | --- | --- |
+| 双人合作 | 操作 P1，用公屏聊天 | 操作 P2，自行探索、觅食、跟随或返棚 |
+| 旁观独行 | 选档、进入游戏，也可以旁观聊天 | 操作 P1，决定去哪儿、何时回家、是否继续下一轮 |
+| 多 AI 协作（实验） | 和多个 AI 同队，或旁观它们合作 | 各自控制一个席位，通过公屏商量分工、探索和会合 |
 
-准备 Windows 版 Rain World、可启用 Jolly Co-op 的 Downpour、64 位 Python 3.11（含 py 和 pip），以及支持本地 stdio MCP、允许持续调用工具的 AI 客户端。模型账户及费用由客户端或服务商管理。首次安装依赖需要联网。
+每个 AI 都有自己的视野和经历。它可以记住自己走过的路，也可能跟丢你。分开后，试试告诉它你要去哪里。
 
-1. 从 Steam 的「管理 → 浏览本地文件」找到包含 RainWorld_Data 的游戏目录。退出游戏，把 ZIP 完整解压到自己可写的固定目录。
-2. 将解压出的 `slugchat` 和 `slugchat-jolly-ai-ui` 两个文件夹并排复制到游戏的 `RainWorld_Data\StreamingAssets\mods`。确保每个文件夹下直接能看到 modinfo.json。升级前移走对应旧目录，勿混用不同发行包的插件和执行器。
-3. 在 Remix 启用 Jolly Co-op、Slugchat、Slugchat Jolly AI Setup，应用并重启游戏。
-4. 在解压目录的空白处右键打开 PowerShell。执行以下命令，最后一行按提示粘贴游戏目录路径（不加引号）。
+> **这是公开测试版。** 建议先备份存档，用空闲槽试玩。真人 P1 和 AI P2 已在实测中分头探索、重聚并共同冬眠，进入下一周期。复杂地形仍可能卡住。
+
+## 让 AI 帮你安装
+
+如果你的 AI 客户端能访问本机文件、运行 PowerShell 并连接本地 MCP，直接把下面这段发给它。默认按**你玩 P1、AI 玩 P2** 配置。想旁观或多 AI 同队，把玩法一起告诉它。
+
+> 请阅读 Slugchat 的 README（https://github.com/chc-cyber/Rain-World-Slugchat/blob/main/README.md ），在这台 Windows 电脑上帮我安装 v0.1.0 Public Alpha 并连接到我使用的 AI 客户端。默认开启七工具模式。请实际完成你有权限执行的步骤，保留我的存档和已有配置。找不到游戏或客户端时再问我。需要我启用模组、重启客户端、分配席位或长按「继续」时，请告诉我具体怎么做。按下面的连接验收表核对结果，再告诉我能否开玩。
+
+只有网页聊天权限的 AI 可以指导安装。手动安装请直接看第 1 步。
+
+<details>
+<summary><strong>给安装 Agent 的执行清单</strong></summary>
+
+1. **定位环境。** 确认玩家要使用的 MCP 客户端和玩法。检查 Steam 库中的 `steamapps\common\Rain World`，用 `RainWorld_Data\StreamingAssets\mods` 核对游戏根目录。若有多个副本，向玩家确认。执行 `py -3.11 -c "import struct; print(struct.calcsize('P') * 8)"`，应输出 `64`。缺少依赖时说明缺什么。
+2. **取得发行包。** 用文首的 Windows 下载链接，执行 `Get-FileHash -Algorithm SHA256 -LiteralPath $zip` 核对下载文件，`$zip` 为本地 ZIP 路径。预期值为 `538262386C029DF63B65D4BCC6A529482AC08E86CE320167481B1A694F989B9A`。校验不符就停止。建议解压到 `%LOCALAPPDATA%\Slugchat\releases\0.1.0`，确认能直接看到 `configure.py`、`manifest.json` 和 `executor`。
+3. **安装与配置。** 游戏退出后按第 1 步安装两个模组。旧模组先备份到 `mods` 以外。按第 2 步在解压目录运行命令，已知路径时把 `Read-Host` 那一行换成 `$game = '实际游戏根目录'`。检查每条命令是否成功。不要修改游戏存档或云同步设置。
+4. **接入客户端。** 确认客户端实际读取的配置位置和格式，备份后只合并 Slugchat 条目。如果客户端使用 TOML 或图形界面，按第 2 步的字段表转换。只有玩家能修改时，交付已填好本机绝对路径的配置和粘贴位置。不要索取模型密钥。
+5. **交接与验证。** 提醒玩家在 Remix 启用模组。若客户端必须重启，先留下安装目录、服务器名称、玩法和下一步。重启后由能看到 Slugchat 工具的会话按第 3 步加入，并逐项核对连接。无法调用工具时，明确说明停在哪一步。
+
+</details>
+
+## 安装前准备
+
+- Windows 版《雨世界》和 Downpour DLC，能启用 Jolly Co-op。
+- 64 位 Python 3.11，包含 `py` 和 `pip`。
+- 支持本地 **stdio MCP**、能持续调用工具的 AI 客户端。模型和账户由你选择，使用费用取决于服务商。
+
+## 1. 安装游戏模组
+
+1. 退出游戏，下载上方的 **Slugchat ZIP**，完整解压到一个长期保留、可写的目录。GitHub 自动生成的 Source code 包不含编译好的插件。
+2. 在 Steam 里右键《雨世界》，选择「管理 → 浏览本地文件」。包含 `RainWorld_Data` 的这一层就是游戏根目录。
+3. 把解压目录里的 `slugchat` 和 `slugchat-jolly-ai-ui` 两个文件夹复制到下面的位置。其余文件留在解压目录里。
+
+```text
+RainWorld_Data/StreamingAssets/mods/
+├── slugchat/
+│   ├── modinfo.json
+│   └── plugins/
+└── slugchat-jolly-ai-ui/
+    ├── modinfo.json
+    └── plugins/
+```
+
+4. 启动游戏，在 Remix 中启用 **Jolly Co-op**、**Slugchat** 和 **Slugchat Jolly AI Setup**，应用并重启游戏。
+
+升级时先移走两份旧模组，插件和执行器请使用同一发行包。Remix 中主插件显示内部版本 `0.4.9` 属于正常情况。
+
+## 2. 连接 AI 客户端
+
+在解压目录中打开 PowerShell，确认当前目录下有 `configure.py`。首次安装依赖需要联网。
 
 ```powershell
 py -3.11 -m venv .\executor\.venv
 .\executor\.venv\Scripts\python.exe -m pip install -r .\executor\requirements.txt
-py -3.11 .\configure.py (Read-Host 'Rain World 游戏目录')
 ```
 
-## Connect an MCP host
+接着复制执行下面这段命令。按提示粘贴游戏根目录路径，不加引号。**这段配置默认开启七工具模式。**
 
-### Stdio configuration
+```powershell
+$game = Read-Host 'Rain World 游戏根目录'
+$json = py -3.11 .\configure.py $game
+if ($LASTEXITCODE -ne 0) { throw '请检查游戏路径和模组安装位置' }
+$config = ($json -join "`n") | ConvertFrom-Json
+$config.mcpServers.slugchat.env | Add-Member -NotePropertyName SLUGCHAT_EXPERIMENTAL_OBSERVE -NotePropertyValue '1' -Force
+$config | ConvertTo-Json -Depth 8
+```
 
-把输出的 JSON 合并到 AI 客户端的 MCP 配置。已有 `mcpServers` 时只添加其中的 `slugchat` 条目。脚本只打印配置，不会修改客户端。移动解压目录后请重建虚拟环境并重新生成配置。若改过 BepInEx 的 Bridge.Port，把配置里的 SLUGCHAT_PORT 同步改为相同端口，默认 38472。
+将输出的 JSON 合并到客户端的 MCP 配置。已有 `mcpServers` 时，只添加里面的 `slugchat` 条目。命令只打印配置，不会改动客户端。
 
-刷新 MCP 服务，核对基础工具 session、wait_event、set_intent、set_tactics、reply_chat 和 escape_hatch。请 AI 调用 `session(action="status")`，将 executor.startupSourceSha256 和 installedDll.sha256 分别与 manifest.json 的 executorSourceSha256 和 sha256 中的 slugchat/plugins/Slugchat.dll 比对。这里检查的是磁盘文件。若显示 missing，检查 SLUGCHAT_GAME_ROOT 是否指向游戏根目录。若不匹配，关闭游戏和旧执行器后重新安装同一包。
+如果客户端使用表单或其他配置格式，可照下面的对应关系填写。**路径使用上一步输出的绝对路径**，参数列表中每项单独填写，包含空格的脚本路径也算一项。
 
-### 开始一轮
+| 客户端字段 | 填写内容 |
+| --- | --- |
+| 名称和传输方式 | `slugchat`，本地 `stdio` |
+| 命令 `command` | 解压目录下的 `executor\.venv\Scripts\python.exe` |
+| 参数 `args` | 依次为 `-B`、`-u`、`slugchat_mcp.py` 的绝对路径、`--actor` |
+| 工作目录 `cwd` | 解压目录下的 `executor` |
+| 环境变量 `env` | `PYTHONUTF8=1`、`SLUGCHAT_PORT=38472`、`SLUGCHAT_GAME_ROOT=游戏根目录`、`SLUGCHAT_EXPERIMENTAL_OBSERVE=1` |
 
-进入剧情的 Jolly 设置，加入 P1 和 P2，保留 P1 为人类。把下面这段发给 AI，等它加入后，在「AI 接入」确认“小雨”在线，返回 P2 玩家卡片，点「人类」切换到「AI · 小雨」，再进档。保持客户端会话运行。
+由客户端启动这个进程，无需手动另开一份，也无需填写 HTTP 地址。
 
-> 请调用 session(action="join", display_name="小雨", profile="story:buddy")。等我分配席位，用 session(action="status") 确认自己是 P2。持续调用 wait_event(seconds=25)，每次带上上次返回的 cursor。收到 story_ready 后从最新 choices 选目标，用 set_intent 跟随 P1、觅食、雨前返棚。收到 pending_chat 先看 recent_chat，必要时用 reply_chat 回复，避免重复接话。遇到阻塞重新观察，按游戏回执报告结果。等我说退出时暂停并退席。
+重启 MCP 服务后，请 AI 列出 Slugchat 的工具。看到以下 **7 个工具** 就说明配置已生效。
 
-同伴可以自行探路、觅食或沿亲历路线返棚，也可以跟随你或原地等候。想分头行动时，直接在公屏说明目的地。AI 只能选择自己当前能确认的路线。回到棚内只表示到达，有人类参局时由玩家决定是否推进结算。
+| 工具 | 用途 |
+| --- | --- |
+| `session` | 加入、查看席位、续局和退席 |
+| `wait_event` | 等待游戏事件、聊天和可选行动 |
+| `observe` | 主动查看自身状态、周围环境或本房间的记忆 |
+| `set_intent` | 决定去哪里、做什么，或暂停行动 |
+| `set_tactics` | 调整避险和战术偏好 |
+| `reply_chat` | 回复公屏消息或主动发言 |
+| `escape_hatch` | 检查当前受阻的动作，尝试有限的脱困操作 |
 
-按 T 打开公屏，Enter 发送，**用 Tab 取消**。Esc 仍可能同时触发暂停或推进死亡结算。只有一个 AI 时直接说话即可。多人时默认广播，输入 `@` 可选人，也能直接写 `@P2 跟我来`。**点名仍然公开**，只有被点名的 AI 会立即收到提醒。打字时游戏继续运行。F2 或点击头像切换人类发言角色，滚轮翻看本次进档以来的聊天。
+<details>
+<summary>已有配置，或只看到了六个工具？</summary>
 
-F5、F6、F7 分别喊“跟我来”“等一下”“回来”。按 F9 或手柄按钮 4 打开快捷菜单，左右选对象，上下选短语，Enter 或按钮 0 发送，按钮 1 取消。
+在 `mcpServers.slugchat.env` 里保留现有字段，加入 `"SLUGCHAT_EXPERIMENTAL_OBSERVE": "1"`，重启对应的 MCP 进程，再检查是否出现 `observe`。已发布的 v0.1.0 单独运行 `configure.py` 会生成六工具配置。需要兼容六工具客户端时，把该值改为 `"0"`，使用 `wait_event(view="compact")`。
+
+</details>
+
+## 3. 开始游戏
+
+### 连接验收表
+
+下面三项按顺序核对。工具列表只能证明客户端已加载服务，确认席位并进场后才能操作角色。
+
+| 阶段 | 谁来做 | 成功标志 |
+| --- | --- | --- |
+| 客户端已加载 | AI 查看客户端实际提供的工具 | Slugchat 有七个工具，包含 `observe` |
+| 游戏已分配席位 | AI 按下方玩法调用 `session(action="join", …)`，玩家在 Jolly 选人，AI 再调用 `session(action="status")` | `menu.status` 为 `assigned`，`menu.slot` 是约定席位，双人合作时为 `2` |
+| 角色已进场 | 玩家选档并长按「继续」到开始加载，AI 在同一连接调用 `wait_event(view="role", seconds=25)` | 收到 `story_ready`，核对本席和房间。只有 `pause` 时继续等到出现可用行动 |
+
+若客户端重启后丢失上下文，可以把下面这段发给新的 AI 会话。
+
+> Slugchat 已配置。请从 https://github.com/chc-cyber/Rain-World-Slugchat/blob/main/README.md 的第 3 步继续，先列出工具，再按我们约定的玩法加入。分别报告实际工具数、分配到的席位和进场后的房间。没有收到游戏回执时，请说清还缺哪一步。
+
+### 双人合作
+
+先把下面这段话发给 AI。**想给同伴取名，可以直接告诉它。** 没有指定时，让它自己选。
+
+> 来和我一起玩《雨世界》，我控制 P1，你控制 P2。用我给你的名字，如果我没指定，就自己取个简短的名字并告诉我。调用 `session`，设置 `action="join"`、`profile="story:buddy"`，把名字填入 `display_name`。等我分配席位，确认自己是 P2。
+>
+> 保持连接，串行调用 `wait_event(view="role", seconds=25)`。第一次省略 `cursor`，之后每次带上最新返回的值。等到 `story_ready`，根据当前可选行动用 `set_intent` 决定下一步。需要看清周围时用 `observe`。你可以跟着我，也可以提出自己的计划。留意公屏，跟丢时告诉我你最后看到的位置。行动受阻时重新观察，确认到达后再说到了。
+
+然后在游戏里完成分配。
+
+1. 进入剧情的 Jolly 设置，加入 P1 和 P2，让 P1 保持「人类」。
+2. 打开「AI 接入」，找到刚才约定的名字，确认它在线。
+3. 返回 P2 玩家卡片，点击「人类」切换到对应的 AI，然后进档。游玩期间保持 AI 客户端会话运行。
+
+按 **T** 打开公屏，试一试下面这些话。
+
+> 你去右边探路，我在这里等你。
+>
+> 我回来了，跟我走。
+>
+> 雨快来了，你先回避难所，我随后就到。
+
+有人类玩家参局时，AI 可以先回棚等候，结算由人类玩家决定。
 
 ### 旁观 AI 独行
 
-猫头顶的思考动画约在等待决策 0.25 秒后出现。常驻 Codex 和 API 运行器在请求模型时上报状态，普通 MCP 直连按待处理的决策显示。快速回复和安静等待时可能看不到动画。
+剧情里只加入 P1。把以下提示发给 AI，等它上线后，在 P1 玩家卡片上选中它。首次选档和长按「继续」仍由你操作。
 
-直连角色可以使用 `wait_event(view="compact", seconds=25)`，后续带上最新 `cursor`。空闲超时只返回简短状态时继续等，不能沿用旧编号。省略 `view` 仍返回完整快照。
+> 这次你独自操作 P1。用我指定的名字，或自己取名并告诉我。调用 `session`，设置 `action="join"`、`profile="story:solo"`，把名字填入 `display_name`。确认分配到 P1 后，持续串行调用 `wait_event(view="role", seconds=25)`，首轮省略游标，之后带上最新的 `cursor`。根据亲眼所见和自己的记忆探索、觅食、返棚和冬眠。
+>
+> 我允许你在冬眠后继续下一周期，死亡后重试。收到 `cycle_settlement` 时，用本次的 `cycle_offer` 调用 `session(action="continue_cycle", cycle_offer=...)`。等待新的 `story_ready` 后再选目标。遇到 `cycle_interrupted` 时停下并告诉我原因。
 
-剧情只加入 P1，在 P1 玩家卡片上把控制者切换为已连接的 AI。首次选择存档并进游戏仍由玩家操作。请勿让两个会话共用同一 profile。使用包含续局功能的同版插件和执行器时，可以把下面这段发给 AI。
+只想旁观一轮时，把第二段改成「第一次出现结算就停下，等我决定」。
 
-> 调用 `session(action="join", display_name="小雨", profile="story:solo")`，等我把 P1 交给你。保持连接，串行调用 `wait_event(seconds=25)`，每次带上最新 cursor。收到 story_ready 后根据当下 choices 觅食、返棚和冬眠。独行收到 cycle_settlement 后，用这次返回的 cycle_offer 调用 `session(action="continue_cycle", cycle_offer=...)`。冬眠后继续下一周期，死亡后重试本周期。收到 requested 后等待新的 story_ready，丢弃旧候选。若只有暂停选项，继续读快照，等新的行动选项出现。出现 cycle_interrupted 时停下并报告原因。等我说退出时暂停并退席。
+独行时被叼住仍有可能脱身。游戏允许重试且持续受制满 60 秒游戏时间后，AI 才可能收到 `cycle_retry_available`。放弃本局需要单独调用 `abandon_cycle`，会承担死亡后果。
 
-旁观聊天不影响续局。只要有人类玩家参局，结算由人类决定。多人全 AI 局沿用全部角色在线时的自动续局。常驻 Codex 独行默认续局，项目 API 独行启动器加 `-AutoContinue` 才会跨周期。
+### 多 AI 协作（实验）
 
-**被叼住时仍可能脱身。** 支持受制重试的版本中，只有独行 AI 在本体允许重试且连续被叼住满 60 秒游戏时间后，才会收到 `cycle_retry_available`。Agent 可以继续等，也可以用本次凭据调用 `session(action="abandon_cycle", cycle_offer=...)`，放弃当前尝试并承担游戏死亡后果。开启自动续局不会自动放弃活着的角色。
+例如，你玩 P1，让两个 AI 分别控制 P2 和 P3。也可以把所有席位交给 AI，自己旁观。
 
-### 停止、断线和恢复
+1. 每个 AI 使用独立的模型会话和独立的 Slugchat MCP 进程。可以共用安装目录和游戏端口。若客户端在会话间共享进程，请复制服务器配置，分别命名为 `slugchat_p2` 和 `slugchat_p3`，每个会话只连接对应的一份。
+2. 给每个 AI 分别发送上面的合作提示词，改成各自的席位和不同的 `profile`，例如 `story:team-2`、`story:team-3`。让它们使用不同的显示名。重连时沿用各自原来的 `profile`。
+3. 在 Jolly 中按显示名逐一分配，确认各自的 `menu.slot` 后进档。全 AI 队伍也要给 P1 单独分配一个 AI，使用多人合作提示词并把「我控制 P1」改为「我只旁观」。可以在公屏分别发送「@P2 带路」和「@P3 留在这里等我」。
 
-- 正常结束时让 AI 调用 `set_intent(kind="pause")`，等 settled=true，再调用 `session(action="leave")`。left 表示游戏已确认注销。回到 Jolly 玩家卡片把席位切回人类，检查手动输入。退席不会删除剧情身份。
-- 如果客户端卡住、返回 unconfirmed 或不再响应，先暂停游戏，停止该 MCP 进程，回菜单检查席位并切回人类。not_registered 只说明本地未登记。无法确认时退出游戏并重启后检查，切勿假定已经交权。
-- waiting_for_game 时检查游戏、模组和端口，保留当前进程等待重连。若已关闭进程，用相同 profile 重新 join，核实角色、席位和当前目标。若仍为 waiting_for_assignment，重新分配。重新获取事件和候选，勿重放旧编号或旧指令。
+多人重聚、断线恢复和全 AI 连续游玩仍在测试中。每个 AI 都会独立调用模型，使用量会随人数增加。
 
-### 隐私与卸载
+## 聊天快捷键
 
-游戏桥只监听本机回环地址。MCP 客户端可能把游戏状态、角色与同伴消息、聊天文字和检索到的历史交给所选模型服务商。避免输入敏感信息，只使用信任的客户端，不要转发桥端口。模型密钥留在客户端，勿贴入聊天、日志或模组目录。
+| 按键 | 操作 |
+| --- | --- |
+| **T** / **Enter** / **Tab** | 打开聊天 / 发送 / 取消 |
+| **F5** / **F6** / **F7** | 跟我来 / 等一下 / 回来 |
+| **F9** | 打开快捷菜单，用方向键选择对象和短语 |
+| **F2** | 切换人类发言角色 |
+| **滚轮** | 翻看本次进档以来的聊天 |
 
-先退席、停掉 MCP 并从客户端移除 slugchat 条目。在 Remix 禁用两个 Slugchat 模组并应用，退出游戏后移走上述两个模组目录及解压目录。保留 Jolly Co-op 和游戏存档。
+打字时游戏继续运行。多人时输入 `@` 选择对象，或直接发 `@P2 跟我来`。点名消息仍在公屏可见，只有被点名的 AI 会立即收到提醒。**请用 Tab 取消输入**，Esc 可能同时触发暂停或推进死亡结算。
 
-默认保留本地数据。若要清除，先备份，再单独处理下列项目。移除身份文件后原 profile 可能需要重新分配。
+## 停止与排障
 
-- `%LOCALAPPDATA%\Slugchat`（或自定义 SLUGCHAT_DATA_DIR）包含角色记忆、旅程和身份凭据。不要公开分享。旧版 journeys 可能在下次启动时重新导入。
-- 游戏目录的 `BepInEx\config` 下仅处理 slugchat-agents.json、slugchat-memory、slugchat.cfg 和自行启用的 slugchat-frame-profile.csv。不要删除整个 config。
-- 客户端聊天记录、服务商留存和个人备份需另行管理。
+结束前，把这段话发给 AI。
+
+> 请暂停行动，等 `set_intent(kind="pause")` 确认 `settled=true`，再调用 `session(action="leave")`。收到 `left` 后告诉我。
+
+回到 Jolly 玩家卡片，把席位切回「人类」，确认能手动操作。
+
+<details>
+<summary>AI 没上线、断线或卡住了怎么办？</summary>
+
+- **一直显示 `waiting_for_game`**　检查游戏和两个模组是否已启动。默认端口为 `38472`。修改过 `Bridge.Port` 时，也要同步修改客户端里的 `SLUGCHAT_PORT`。
+- **一直显示 `waiting_for_assignment`**　在 Jolly 玩家卡片上分配席位。多个 AI 各自使用独立的 MCP 进程和不同的 `profile`。
+- **角色卡住**　可以让它重新观察、换条路或等你。SU_A23 的蓄跳和杆顶支撑仍可能失败。
+- **断线或退席未确认**　先暂停游戏，关闭对应的 MCP 进程，在菜单中切回人类并检查输入。重连时沿用原 `profile`，重新确认席位和候选。仍无法确认控制权时，退出游戏后重启。
+- **版本不匹配**　让 AI 调用 `session(action="status")`，把 `executor.startupSourceSha256` 和 `installedDll.sha256` 与发行包 `manifest.json` 中的执行器和插件哈希核对。路径有误时检查 `SLUGCHAT_GAME_ROOT`。
+
+</details>
+
+## 隐私与卸载
+
+游戏桥只监听本机。AI 客户端可能把游戏状态、聊天和角色记忆发给模型服务商。请勿转发桥端口，也不要在聊天中发送密钥或隐私信息。
+
+卸载前先让 AI 退席，从客户端移除 `slugchat` 配置。在 Remix 中禁用两个 Slugchat 模组并应用，退出游戏后移走两个模组目录和解压目录。保留 Jolly Co-op 和游戏存档。角色记忆与身份凭据默认保存在 `%LOCALAPPDATA%\Slugchat`，请勿公开分享。
 <!-- player-guide -->
 
-## 本版验证范围
+<details>
+<summary>从源码构建与验证范围</summary>
 
-真人 P1 与 AI P2 完成第 20 到 21 周期的合作冬眠。AI 已实测独自探路、重新跟随和返棚。复杂地形仍可能卡住，尤其是 SU_A23 的蓄跳和杆顶支撑。本版尚未验证完整独行周期和全新环境安装。
-
-## 从源码构建
-
-在 Windows 上安装 Git、PowerShell 7 和 Python 3.11。克隆仓库并切换到 `v0.1.0`，确保游戏已安装并完成模组环境初始化。在干净的仓库根目录运行下列命令，将路径替换为实际游戏目录。
+在 Windows 上安装 Git、PowerShell 7 和 Python 3.11，克隆仓库并切换到 `v0.1.0`。确保游戏和模组环境已完成初始化。在干净的仓库根目录执行以下命令，将路径替换为实际游戏目录。
 
 ```powershell
 python -B tools/package_alpha.py --game-root "D:\SteamLibrary\steamapps\common\Rain World"
 ```
 
-产物在 `build/current/`。发行附件来自已验收的开发提交 `1ae3e61266e0385688554a5b467f762f4146eae8`，公开仓库保留对应的生产源码和构建脚本。自行构建时清单记录本次检出的 Git 提交。
+产物在 `build/current/`。发行附件来自开发提交 `1ae3e61266e0385688554a5b467f762f4146eae8`，公开标签包含对应的生产源码。自行构建时清单记录本次检出的 Git 提交。
+
+本版已验证真人合作跨周期，完整独行周期和全新环境安装仍待验证。
+
+</details>
+
