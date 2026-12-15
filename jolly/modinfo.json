@@ -1,0 +1,9 @@
+{
+  "id": "slugchat.jolly.ai.ui.preview",
+  "name": "Slugchat Jolly AI Setup",
+  "version": "0.2.0",
+  "authors": "Rain World Slugchat",
+  "description": "Registered Codex sessions and player assignment in the native Jolly Co-op menu.",
+  "requirements": ["jollycoop"],
+  "requirements_names": ["Jolly Co-op"]
+}
