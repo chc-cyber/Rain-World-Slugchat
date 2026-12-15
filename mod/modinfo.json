@@ -1,0 +1,10 @@
+{
+  "id": "slugchat",
+  "name": "Slugchat",
+  "version": "0.4.9",
+  "authors": "Rain World Slugchat",
+  "description": "Local AI role control, in-game conversation and companion navigation.",
+  "requirements": [],
+  "requirements_names": [],
+  "tags": ["Game Mechanics"]
+}
