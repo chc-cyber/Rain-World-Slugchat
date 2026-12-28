@@ -8,10 +8,12 @@ using UnityEngine;
 
 namespace Slugchat.JollyAi
 {
-    [BepInPlugin(PreviewModId, "Slugchat Jolly AI Setup", "0.2.0")]
+    [BepInPlugin("slugchat.jolly.ai.ui.preview", "Slugchat Jolly AI Setup", "0.2.0")]
+    [BepInDependency(HostModId)]
     public sealed class PreviewPlugin : BaseUnityPlugin
     {
-        private const string PreviewModId = "slugchat.jolly.ai.ui.preview";
+        // Remix enables the containing mod. The menu keeps its own BepInEx GUID.
+        private const string HostModId = "slugchat";
         private readonly ConditionalWeakTable<JollySetupDialog, JollyControls> dialogs =
             new ConditionalWeakTable<JollySetupDialog, JollyControls>();
         private IAgentRoster roster;
@@ -46,7 +48,7 @@ namespace Slugchat.JollyAi
             SlugcatStats.Name slugcat, ProcessManager manager, Vector2 position)
         {
             orig(dialog, slugcat, manager, position);
-            if (ModManager.JollyCoop && ModManager.ActiveMods.Exists(mod => mod.id == PreviewModId) &&
+            if (ModManager.JollyCoop && ModManager.ActiveMods.Exists(mod => mod.id == HostModId) &&
                 dialog.slidingMenu != null && dialog.slidingMenu.controlsButton != null &&
                 dialog.slidingMenu.playerSelector != null && dialog.slidingMenu.playerSelector.Length == 4)
                 dialogs.Add(dialog, new JollyControls(dialog, roster));

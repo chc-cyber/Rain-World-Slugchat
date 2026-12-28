@@ -269,4 +269,77 @@ namespace Slugchat
             return Visible(room, center + new Vector2(-10, -10)) && Visible(room, center + new Vector2(10, 10));
         }
     }
+
+    // Actor-local, witnessed-only short-term memory of rooms where this actor
+    // directly saw an active hostile predator. Cleared on session/cycle/slot
+    // changes or death so it never leaks across lives or unvisited rooms.
+    internal sealed class RecentRoomHazards
+    {
+        internal const int HazardTtlTicks = 800;
+        internal const float MaxPenalty = 180f;
+
+        private struct Entry
+        {
+            internal long lastSeenTick;
+            internal int maxRank;
+        }
+
+        private readonly Dictionary<string, Entry> seen = new Dictionary<string, Entry>();
+        private long storySession = -1;
+        private int cycle = -1, slot = -1;
+
+        internal void SyncScope(Observation state)
+        {
+            if (state == null) return;
+            int nextCycle = state.habitat != null ? state.habitat.cycle : cycle;
+            if (state.status == "dead" || state.storySession != storySession || state.slot != slot ||
+                state.habitat != null && nextCycle != cycle)
+            {
+                seen.Clear();
+                storySession = state.storySession;
+                slot = state.slot;
+                cycle = nextCycle;
+            }
+        }
+
+        internal void Clear()
+        {
+            seen.Clear();
+            storySession = -1;
+            cycle = -1;
+            slot = -1;
+        }
+
+        internal void Record(string room, long tick, int dangerRank)
+        {
+            if (String.IsNullOrEmpty(room) || dangerRank <= 0) return;
+            Entry existing;
+            if (seen.TryGetValue(room, out existing) && tick - existing.lastSeenTick < HazardTtlTicks)
+                seen[room] = new Entry { lastSeenTick = Math.Max(existing.lastSeenTick, tick),
+                    maxRank = Math.Max(existing.maxRank, dangerRank) };
+            else
+                seen[room] = new Entry { lastSeenTick = tick, maxRank = dangerRank };
+        }
+
+        internal bool HasRecent(string room, long tick)
+        {
+            return Penalty(room, tick) > 0f;
+        }
+
+        internal float Penalty(string room, long tick)
+        {
+            if (String.IsNullOrEmpty(room)) return 0f;
+            Entry entry;
+            if (!seen.TryGetValue(room, out entry)) return 0f;
+            long age = tick - entry.lastSeenTick;
+            if (age < 0 || age >= HazardTtlTicks)
+            {
+                seen.Remove(room);
+                return 0f;
+            }
+            float decay = 1f - age / (float)HazardTtlTicks;
+            float severity = entry.maxRank >= 2 ? 1f : .7f;
+            return MaxPenalty * severity * decay;
+        }
+    }
 }

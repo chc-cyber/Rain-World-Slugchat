@@ -79,11 +79,24 @@ namespace Slugchat
 
         internal Speech[] Transcript(ref long revision)
         {
+            bool reset;
+            return Transcript(ref revision, 0, null, out reset);
+        }
+
+        // Published lines are immutable and only append or clear under gate.
+        // The tail reference detects a clear followed by a refill between draws.
+        internal Speech[] Transcript(ref long revision, int offset, Speech tail, out bool reset, bool full = false)
+        {
             lock (gate)
             {
+                reset = false;
                 if (revision == chatRevision) return null;
                 revision = chatRevision;
-                return transcript.ToArray();
+                reset = offset > transcript.Count || offset > 0 && !ReferenceEquals(transcript[offset-1], tail);
+                if (full || reset || offset == 0) return transcript.ToArray();
+                var delta = new Speech[transcript.Count - offset];
+                transcript.CopyTo(offset, delta, 0, delta.Length);
+                return delta;
             }
         }
 
@@ -154,11 +167,13 @@ namespace Slugchat
                 // a phantom wake would consume warn_danger before anyone heard it.
                 if (managed ? !MenuAgentRegistry.IsOnlineForMode(mode, slot) :
                     frame == null || frame.storySession != state.storySession || frame.room == null) continue;
-                if (line.target != 0 ? line.target == slot : human || emergency || same)
+                if (line.target == 0 || line.target == slot)
                     line.wakes |= bit;
             }
             transcript.Add(line);
             chatRevision++;
+            var feed = ObservationFeed.Active;
+            if (feed != null) feed.PublishChat(line);
         }
 
         internal Speech[] SoloLines(long after, long story)

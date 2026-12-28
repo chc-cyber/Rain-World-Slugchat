@@ -43,6 +43,16 @@ namespace Slugchat
                     Replan("platform_landing_timeout", actor, frame, room, seen, view, frame.physics);
                 return new Command();
             }
+            if (ClimbingIntoMouth(actor, frame, room, step, to, seen, view))
+            {
+                if (frame.tick - stepTick > 80)
+                {
+                    Replan("beam_corridor_transfer_stalled", actor, frame, room, seen, view, frame.physics);
+                    return new Command();
+                }
+                receipt.phase = "ledge_capture";
+                return new Command { x = direction };
+            }
             if (!BeamPose(frame))
             {
                 if (beamLostTick < 0) beamLostTick = frame.tick;

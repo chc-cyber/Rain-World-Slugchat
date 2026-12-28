@@ -35,7 +35,7 @@ namespace Slugchat
         [DataMember] public MenuAgentSeat[] slots;
     }
 
-    public static class MenuAgentRegistry
+    public static partial class MenuAgentRegistry
     {
         internal const string StoryMode = "story", SandboxMode = "sandbox", MenuMode = "menu";
 

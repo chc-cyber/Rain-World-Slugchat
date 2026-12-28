@@ -30,6 +30,118 @@ namespace Slugchat
         }
 
         private readonly DefensiveCounter counter = new DefensiveCounter();
+        private readonly ActiveCombatController activeCombat = new ActiveCombatController();
+
+        internal bool ActiveCombatRunning { get { lock (gate) return activeCombat.Running; } }
+        internal ActiveCombatSession ActiveCombatSession { get { lock (gate) return activeCombat.Session; } }
+
+        internal string ScopeProblem(Observation frame)
+        {
+            lock (gate) return activeCombat.ScopeProblem(frame);
+        }
+
+        internal bool IsCombatFlightSettling(Room current, long tick)
+        {
+            lock (gate) return activeCombat.IsFlightSettling(current, tick);
+        }
+
+        internal void RecordCombatThrow(long actionId, Weapon weapon, ItemInteraction receipt, long tick)
+        {
+            lock (gate) activeCombat.RecordThrow(actionId, weapon, receipt, tick);
+        }
+
+        internal void RecordCombatHit(ItemInteraction launch, ItemInteraction result)
+        {
+            lock (gate) activeCombat.RecordHit(launch, result);
+        }
+
+        internal void ExitCombat(string status, string reason, long tick)
+        {
+            lock (gate)
+            {
+                if (!activeCombat.Running) return;
+                bool ownedClient = owner == activeCombat.Client;
+                activeCombat.Finish(status, reason, tick, latest.dangerGeneration, actionRevision);
+                latest.combatAction = activeCombat.Read(latest);
+                latest.combatInput = null;
+                latest.combatPhase = null;
+                latest.combatActionId = 0;
+                if (latest.nativeNavigationSource == "combat")
+                {
+                    latest.nativeNavigation = null;
+                    latest.nativeNavigationPlan = null;
+                    latest.nativeNavigationSource = null;
+                }
+                if (primitiveExecutor.Running && primitiveExecutor.Source == "combat" && !primitiveExecutor.TrustedPipeTransfer)
+                    primitiveExecutor.Interrupt(reason, tick);
+                if (ownedClient && !primitiveExecutor.TrustedPipeTransfer)
+                {
+                    owner = 0;
+                    action = null;
+                    remaining = 0;
+                    movement = null;
+                }
+            }
+        }
+
+        internal Reply AcceptCombat(long client, Command req)
+        {
+            if (ActionScriptRunning) return Error("action_script_running");
+            if (chat.ActiveRendezvous(AgreementSlot) != 0) return Error("companion_rendezvous");
+            if (intent != "manual") return Error("companion_" + intent);
+            if (latest.status != "ready") return Error(latest.status);
+            long now = Stopwatch.GetTimestamp();
+            if (req.epoch != epoch || req.tick > latest.tick || req.tick < latest.tick - 20 ||
+                now - publishedAt > Stopwatch.Frequency / 2) return Error("stale_observation");
+            if (req.dangerGeneration.HasValue && req.dangerGeneration.Value != latest.dangerGeneration)
+                return Error("stale_danger_generation");
+            if (req.actionRevision.HasValue && req.actionRevision.Value != actionRevision)
+                return Error("stale_action_revision");
+            if (latest.defenseActive || DangerLevels.IsEmergency(latest.danger))
+                return Error("danger_active");
+            if (CanRecoverBreath(latest)) return Error("breath_recovery_active");
+            if (owner != 0 && owner != client && now < deadline) return Error("slot_busy");
+
+            string mode = req.combatMode;
+            if (mode != "deter" && mode != "hunt") return Error("invalid_combat_mode");
+            int maxThrows = req.combatMaxThrows.HasValue ? req.combatMaxThrows.Value : 2;
+            if (maxThrows < 1 || maxThrows > 4) return Error("invalid_max_throws");
+            string targetId = req.combatTargetId;
+            if (String.IsNullOrEmpty(targetId) || targetId.Length > 64) return Error("invalid_combat_target");
+
+            if (!ItemCatalog.HasUsableWeaponInMode(latest.heldItems, mode))
+                return Error("no_usable_weapon");
+
+            string targetCreature = null;
+            if (latest.combat != null && latest.combat.partnerId == targetId)
+                return Error("target_is_ally");
+            if (latest.habitat != null && latest.habitat.entities != null)
+            {
+                for (int i = 0; i < latest.habitat.entities.Length; i++)
+                {
+                    var e = latest.habitat.entities[i];
+                    if (e == null || e.id != targetId) continue;
+                    if (e.creature == "Slugcat" || e.type == "Player") return Error("target_is_ally");
+                    if (e.alive == false) return Error("target_already_dead");
+                    targetCreature = e.creature;
+                    break;
+                }
+            }
+
+            if (activeCombat.Running) ExitCombat("interrupted", "cancelled", latest.tick);
+            if (movement != null) { movement.Interrupt("superseded"); movement = null; }
+            if (primitiveExecutor.Running && !primitiveExecutor.TrustedPipeTransfer)
+                primitiveExecutor.Interrupt("superseded", latest.tick);
+            remaining = 0;
+            activeId = ++nextId;
+            owner = client;
+            action = req;
+            deadline = now + 15 * Stopwatch.Frequency;
+            var state = ObservedState();
+            activeCombat.Start(activeId, client, state, targetId, targetCreature, mode, maxThrows);
+            latest.combatAction = activeCombat.Read(state);
+            return new Reply { ok = true, id = activeId };
+        }
 
         internal bool CounterAvailable(Observation frame)
         {
@@ -127,6 +239,7 @@ namespace Slugchat
         private bool CanDefend()
         {
             if (owner != 0 && primitiveExecutor.TrustedPipeTransfer) return true;
+            if (menuRoleRouting && latest.sessionMode != "sandbox" && MenuInputAuthorized()) return true;
 #if SLUGCHAT_QA
             return solo || HuntAllowsDefense() || owner != 0 && (ActionScriptRunning || action != null && action.avoidDanger) &&
 #else
@@ -189,6 +302,7 @@ namespace Slugchat
                 pendingMessage = 0;
                 pendingText = pendingRoom = null;
                 lastAgreement = null;
+                // ObservedState() serves the live actionRevision on wire reads; Publish() stamps the next frame.
                 actionRevision++;
                 appliedActionRevision = agreementAppliedTick = 0;
                 agreementMessage = 0;
@@ -203,9 +317,25 @@ namespace Slugchat
             }
         }
 
+        private Observation ObservedState()
+        {
+            return latest != null && latest.actionRevision != actionRevision
+                ? latest.WithActionRevision(actionRevision) : latest;
+        }
+
+        private long BumpActionRevision()
+        {
+            actionRevision++;
+            if (latest != null) latest = latest.WithActionRevision(actionRevision);
+            return actionRevision;
+        }
+
         private void Clear(string reason = "released", bool keepScriptObserver = false)
         {
             bool keepPipe = reason == "scene_changed" && primitiveExecutor.TrustedPipeTransfer;
+            if (activeCombat.Running && !keepScriptObserver)
+                ExitCombat("interrupted", reason == "scene_changed" ? "scope_changed" :
+                    reason == "released" ? "cancelled" : reason, latest.tick);
             latest.nativeNavigation = null;
             latest.nativeNavigationPlan = null;
             latest.nativeNavigationSource = null;
@@ -230,6 +360,8 @@ namespace Slugchat
                     ResetMenuSeatMotion("agent_disconnected");
                 actorStatus.Disconnect(client);
                 if (owner == client) Clear(ActionScriptRunning ? "connection_closed" : "released");
+                else if (activeCombat.Running && activeCombat.Client == client)
+                    ExitCombat("interrupted", "cancelled", latest.tick);
 #if SLUGCHAT_QA
                 if (huntOrder != null && huntOrder.client == client) StopHunt("connection_closed");
 #endif
@@ -315,6 +447,7 @@ namespace Slugchat
                 next.tacticalConfigSupported = true;
                 next.equipmentControlSupported = true;
                 next.toolForageSupported = true;
+                next.combatActionSupported = true;
                 chat.Cursors(next.slot, out next.lastMessage, out next.lastHeardMessage);
                 var appliedInput = next.appliedInput;
                 next.appliedBreath = appliedBreathTick != 0 && next.tick == appliedBreathTick;
@@ -328,7 +461,8 @@ namespace Slugchat
                 next.maneuver = lastMovement == null ? null : lastMovement.Receipt();
                 bool emergency = DangerLevels.IsEmergency(next.danger);
                 bool previousEmergency = DangerLevels.IsEmergency(latest.danger);
-                next.defenseActive = next.status == "ready" && (next.defenseActive || emergency || next.tactics != null &&
+                bool combatOwns = activeCombat.Running && !next.combatYieldToEscape;
+                next.defenseActive = !combatOwns && next.status == "ready" && (next.defenseActive || emergency || next.tactics != null &&
                     (next.tactics.selected == "face" || next.tactics.selected == "counter")) && next.navigation != null &&
                     (intent != "manual" || CanDefend());
                 next.dangerGeneration = latest.dangerGeneration;
@@ -336,7 +470,7 @@ namespace Slugchat
                     (next.defenseActive || emergency) && next.danger != null && latest.danger != null &&
                     (next.danger.episode != latest.danger.episode || next.danger.creatureId != latest.danger.creatureId ||
                     next.epoch != latest.epoch || next.slot != latest.slot || next.storySession != latest.storySession);
-                if (emergencyChanged)
+                if (!combatOwns && emergencyChanged)
                 {
                     next.dangerGeneration++;
                     primitiveExecutor.ReconcileTrustedPipeDanger(next, latest.dangerGeneration);
@@ -345,7 +479,7 @@ namespace Slugchat
                         primitiveExecutor.ReconcileDefenseDanger(next, latest.dangerGeneration);
                     ClearShelterReturn();
                 }
-                if (emergency && emergencyChanged || next.defenseActive && !latest.defenseActive)
+                if (!combatOwns && (emergency && emergencyChanged || next.defenseActive && !latest.defenseActive))
                 {
                     ObserveInterruptedRoute(next);
                     StopMotionForDanger(next.tick);
@@ -388,6 +522,7 @@ namespace Slugchat
                 PublishActionScript(next);
                 PublishRouteHazard(next);
                 PublishPrimitiveNavigation(next);
+                next.combatAction = activeCombat.Read(next);
                 var intended = next.appliedInputFinal ? finalIncidentIntended : intendedIncidentInput;
                 incidentTimeline.Record(next, InputAt(intended, next, next.tick) ? intended : null,
                     next.appliedInputFinal ? finalInputReceipt : null);
@@ -423,12 +558,12 @@ namespace Slugchat
                 var debugAgent = UpdateDebugAgent(req.debugSession);
                 if (req.op == "debug_presence")
                     return debugAgent != null ? new Reply { ok = true } : Error("debug_unavailable");
-                if (req.op == "context") return new Reply { ok = true, state = latest,
+                if (req.op == "context") return new Reply { ok = true, state = ObservedState(),
                     nativeIncidentEvents = incidentTimeline.ReadEvents(latest, req),
                     messages = latest.slot == 2 || fixedActorSlot != 0 ?
                     Array.FindAll(chat.Read(latest.slot, 0), m => m.id <= latest.lastMessage) : new Speech[0] };
                 if (req.op == "observe") System.Threading.Interlocked.Increment(ref NavigationGeometry.polls);
-                if (req.op == "observe") return new Reply { ok = true, state = latest,
+                if (req.op == "observe") return new Reply { ok = true, state = ObservedState(),
                     nativeIncidentEvents = incidentTimeline.ReadEvents(latest, req) };
                 if (req.op == "incident_timeline")
                 {
@@ -503,6 +638,7 @@ namespace Slugchat
                     return new Reply { ok = true };
                 }
                 if (req.op == "navigate") return AcceptNavigation(client, req);
+                if (req.op == "combat") return AcceptCombat(client, req);
                 bool advanced = req.op == "maneuver";
                 if (req.op != "act" && !advanced) return Error("unknown_operation");
                 if (req.flatFloor != null || req.corridor != null || req.beamAscent != null || req.motionProfile != null ||
@@ -546,6 +682,7 @@ namespace Slugchat
                 if ((solo || req.avoidDanger) && BlocksBeamInput(req)) return Error("beam_exit_occupied");
                 ClearRouteHazardOnMovement(req);
                 if (movement != null) movement.Interrupt("superseded");
+                if (activeCombat.Running) ExitCombat("interrupted", "cancelled", latest.tick);
                 primitiveExecutor.Interrupt("superseded", latest.tick);
                 movement = nextMovement;
                 if (advanced) lastMovement = movement;
@@ -576,7 +713,7 @@ namespace Slugchat
             get { lock (gate) { return MenuInputAuthorized() && (intent != "manual" &&
 #endif
                     (intent != "rendezvous" || chat.ActiveRendezvous(AgreementSlot) == activeRendezvous) || defenseInput != null && CanDefend() ||
-                    CanRecoverBreath(latest) || primitiveExecutor.EnteringPipe ||
+                    activeCombat.Running || CanRecoverBreath(latest) || primitiveExecutor.EnteringPipe ||
                     owner != 0 && Stopwatch.GetTimestamp() < deadline); } }
         }
 
@@ -608,6 +745,7 @@ namespace Slugchat
 
         private void StopMotionForDanger(long tick)
         {
+            if (activeCombat.Running) ExitCombat("interrupted", "defense_takeover", tick);
             remaining = 0;
             if (movement != null) movement.Interrupt("danger");
             if (debugDecision != null && debugDecision.id == activeId) debugDecision.ended = true;
@@ -681,8 +819,8 @@ namespace Slugchat
 #if SLUGCHAT_QA
                 if (!surface && !HuntAllowsDefense() && OwnsHuntInput(latest.huntInput)) return ReadHuntInput();
 #endif
-                if (defenseInput != null && (intent != "manual" || CanDefend()) ||
-                    DangerLevels.IsEmergency(latest.danger) && CanDefend())
+                if (!activeCombat.Running && (defenseInput != null && (intent != "manual" || CanDefend()) ||
+                    DangerLevels.IsEmergency(latest.danger) && CanDefend()))
                 {
                     StopMotionForDanger(latest.tick);
                     if (primitiveExecutor.TrustedPipeTransfer)
@@ -757,6 +895,7 @@ namespace Slugchat
                 }
                 if (surface)
                 {
+                    if (activeCombat.Running) ExitCombat("interrupted", "defense_takeover", latest.tick);
                     if (!primitiveExecutor.ContinuingPipe) primitiveExecutor.Interrupt("breath_recovery", latest.tick);
                     // Cancel the old pulse so surfacing never counts as its application or replays it afterwards.
                     remaining = 0;
@@ -778,6 +917,22 @@ namespace Slugchat
                 {
                     var egress = ReadPrimitiveContinuation(latest, navigate, liveRouteHazard, recoverRoute);
                     return RecordInput("primitive_navigation", "pipe_egress", egress);
+                }
+                if (activeCombat.Running)
+                {
+                    if (latest.combatInput != null)
+                    {
+                        consumed = latest.combatInput;
+                        consumedAction = latest.combatActionId;
+                        return RecordInput("combat", latest.combatPhase ?? "aiming", consumed);
+                    }
+                    if (latest.nativeNavigation != null && latest.nativeNavigationSource == "combat")
+                    {
+                        var combatNav = ReadPrimitiveInput(latest, latest.nativeNavigation, "combat", false, null,
+                            navigate, activeCombat.ActiveId, liveRouteHazard, recoverRoute);
+                        return RecordInput("primitive_navigation", "combat", combatNav);
+                    }
+                    return RecordInput("combat", latest.combatPhase ?? "positioning", Neutral);
                 }
                 if (latest.nativeNavigation != null)
                 {

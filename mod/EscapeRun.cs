@@ -44,7 +44,7 @@ namespace Slugchat
         internal RetreatSample Previous;
         private void RestartConfirmation()
         {
-            stable = clear = 0;
+            stable = clear = stalemateTicks = 0;
             quietSince = 0;
             lastSample = -1;
         }
@@ -52,10 +52,13 @@ namespace Slugchat
         private string authorityReason;
         private const int LostThreatTicks = 80;
         private const int UnseenReleaseTicks = LostThreatTicks * 2;
+        private const int StalemateReleaseTicks = 240;
+        private const int WatchHandoffTicks = 600;
+        private int stalemateTicks;
         private readonly List<BlockedEdge> blockedEdges = new List<BlockedEdge>(8);
         private PrimitiveRetreatDestination destination;
         private long started, story, quietSince, pressureSince, lastPressure, lastProgress,
-            clearanceUntil, completedEpisode;
+            clearanceUntil, completedEpisode, completedEpoch;
         private int slot;
         private string room, completion, completedTarget, pressingThreat;
         private Vector2 origin, originFoot;
@@ -191,6 +194,7 @@ namespace Slugchat
                 RecordRouteState(frame.tick, "crossed", "native_room_passage");
             }
             completedEpisode = Threat.episode;
+            completedEpoch = frame.epoch;
             completedTarget = Threat.creatureId;
             LastCompletedTick = frame.tick;
             Threat = null;
@@ -200,8 +204,34 @@ namespace Slugchat
             navigationRequestedTick = null;
             NavigationWaitPhase = NavigationFailure = null;
             completion = reason;
-            clearanceUntil = frame.tick + 32;
+            clearanceUntil = frame.tick + WatchHandoffTicks;
             if (reason == "verified_room_exit") postArrivalUntil = frame.tick + 64;
+        }
+
+        private static float NearestDistance(Observation frame, Danger danger)
+        {
+            return Mathf.Min(Vector2.Distance(Head(frame), Point(danger)), Vector2.Distance(Foot(frame), Point(danger)));
+        }
+
+        private bool SameHandoff(Observation frame)
+        {
+            return completion != null && frame.slot == slot && frame.storySession == story &&
+                frame.sandboxSessionId == sandbox && frame.room == room && frame.epoch == completedEpoch &&
+                frame.tick >= LastCompletedTick;
+        }
+
+        private static bool QuietWatch(Observation frame, Danger danger)
+        {
+            return danger != null && danger.visible && danger.level == DangerLevels.Watch &&
+                !danger.blocksRoute && !danger.beamExitBlocked && danger.approach <= .5f &&
+                NearestDistance(frame, danger) >= Math.Max(110f, danger.preferredSpacing.GetValueOrDefault() + 30f);
+        }
+
+        // A waiting heartbeat is not pressure. A closing target still passes
+        // through the measured approach and immediate contact gates in Update.
+        internal static bool NeedsPassiveGuard(Observation frame, Danger danger)
+        {
+            return danger != null && danger.visible && !QuietWatch(frame, danger);
         }
 
         internal bool Update(Observation frame, Danger observed, bool authorized, bool supported,
@@ -265,8 +295,11 @@ namespace Slugchat
                 !observed.beamExitBlocked && !window.closing && RetreatWindow.Stable(frame, supported);
             // Let L1 observe the completed handoff before waiting-only watch can
             // claim the same episode again; real caution/emergency still preempts.
-            if (guard && frame.tick <= clearanceUntil && observed.creatureId == completedTarget &&
-                observed.episode == completedEpisode && DangerLevels.Rank(observed) < 2) guard = false;
+            if (guard && SameHandoff(frame) && observed.creatureId == completedTarget &&
+                observed.episode == completedEpisode && observed.level == DangerLevels.Watch &&
+                !observed.blocksRoute && !observed.beamExitBlocked &&
+                (QuietWatch(frame, observed) || frame.tick <= clearanceUntil && !window.closing &&
+                    NearestDistance(frame, observed) >= 110f)) guard = false;
             bool obstructsAscent = observed != null && observed.visible && observed.beamExitBlocked;
             bool renewed = observed != null && observed.visible && observed.openLine &&
                 (observed.blocksRoute || observed.approach > 1.1f && observed.witnessedApproach > .7f);
@@ -330,18 +363,39 @@ namespace Slugchat
             bool newExposure = !secondaryClear && !secondaryExposed;
             secondaryExposed = !secondaryClear;
             bool liveClearance = CanReleaseCurrentThreat(frame, observed, supported);
-            bool separated = counterSafe || observed == null || !observed.visible || !observed.blocksRoute &&
-                observed.approach <= .5f && distance >= Math.Max(170f, observed.preferredSpacing.GetValueOrDefault() + 40f);
-            bool steady = RetreatWindow.Stable(frame, supported) && window.CanConfirm &&
+            bool stableSupport = RetreatWindow.Stable(frame, supported);
+            bool steady = stableSupport && window.CanConfirm &&
                 !urgent && !renewed && !obstructsAscent && (!window.closing || window.Margin >= 1f);
-            bool confirming = steady && !window.closing && !caution && separated && secondaryClear &&
-                (liveClearance || CanSettle(frame, supported, screened) || shelterSeparation || oldSightingSeparation ||
-                 lowerAlert && supported && separated && !guard) &&
-                (counterSafe || !urgent && !renewed);
             bool gap = lastEpoch != frame.epoch || frame.tick < lastSample || frame.tick > lastSample + 1;
             if (gap)
                 RestartConfirmation();
             int add = frame.tick == lastSample ? 0 : 1;
+            // Risk history and final contact confirmation have different clocks.
+            // A flicker in a stationary corridor resets the latter only.
+            bool corridor = frame.bodyMode == "CorridorClimb" && !frame.breathControl &&
+                !frame.breathSurfacing && frame.submersion <= .12f;
+            bool stalemateEligible = QuietWatch(frame, observed) && window.CanConfirm &&
+                !urgent && !renewed && !window.closing && secondaryClear && !postCounterBlocked &&
+                (Guarding || HoldValid || NavigationFailure != null || corridor && !Committed) &&
+                (stableSupport || corridor);
+            stalemateTicks = stalemateEligible ? Math.Min(StalemateReleaseTicks, stalemateTicks + add) : 0;
+            bool rain = frame.habitat != null && frame.habitat.campaign != null && frame.habitat.rainTicks < 2200;
+            bool stalemateClear = stalemateTicks >= (rain ? StableTicks : StalemateReleaseTicks);
+            // At a mouth the native idle pose can persist without ever
+            // producing a graph support. Only retire an already stopped owner.
+            bool unseenIdle = (observed == null || !observed.visible) && window.CanConfirm &&
+                !urgent && !renewed && !window.closing && secondaryClear && !postCounterBlocked &&
+                (frame.tick - Threat.lastSeenTick >= (rain ? LostThreatTicks / 2 : UnseenReleaseTicks) ||
+                 frame.tick - Threat.lastSeenTick > DangerLevels.EmergencyMemory &&
+                 NearestDistance(frame, Threat) >= Math.Max(170f, Threat.preferredSpacing.GetValueOrDefault() + 40f));
+            bool idleHandoff = (stalemateClear || unseenIdle) && corridor && frame.corridorAtRest && !Committed &&
+                (NavigationFailure != null || HoldValid) && (segment == null || segment.status != "running");
+            bool separated = counterSafe || observed == null || !observed.visible || stalemateClear || !observed.blocksRoute &&
+                observed.approach <= .5f && NearestDistance(frame, observed) >= Math.Max(170f, observed.preferredSpacing.GetValueOrDefault() + 40f);
+            bool confirming = (steady || idleHandoff) && !window.closing && !caution && separated && secondaryClear &&
+                (liveClearance || stalemateClear || idleHandoff || CanSettle(frame, supported, screened) || shelterSeparation || oldSightingSeparation ||
+                 lowerAlert && supported && separated && !postCounterBlocked) &&
+                (counterSafe || !urgent && !renewed);
             // A timeout during release cooldown can outlive an entire slow approach.
             // Require consecutive measured pressure; a stale watch or velocity spike is not enough.
             string source = window.source.HasValue ? window.source.Value.id : null;
@@ -364,12 +418,17 @@ namespace Slugchat
             clear = confirming ? Math.Min(StableTicks, clear + add) : 0;
             quietSince = clear == 0 ? 0 : frame.tick - clear + 1;
             if (urgent || renewed && !stopBeforeConflict || obstructsAscent || window.closing || !secondaryClear ||
-                !RetreatWindow.Stable(frame, supported))
+                !stableSupport)
                 Guarding = false;
             // Retire a stale hold once per newly exposed secondary, not every
             // frame if the planner confirms that staying put is still safest.
             if (Holding && newExposure)
                 RecordRouteState(frame.tick, "retrying", "secondary_threat_exposed");
+            if (!stableSupport && idleHandoff && clear == StableTicks && (yieldMovement == null || yieldMovement()))
+            {
+                Complete(frame, "idle_corridor_handoff");
+                return false;
+            }
             bool canStop = stable == StableTicks && secondaryClear && !window.closing &&
                 (!Committed || clear == StableTicks || DangerLevels.Rank(observed) < 2 && !guard) &&
                 (Guarding || (yieldMovement != null ? yieldMovement() : !Committed));
@@ -384,7 +443,9 @@ namespace Slugchat
             if (clear == StableTicks && canStop)
             {
                 Complete(frame, shelterSeparation ? "shelter_supported_separation" :
-                    oldSightingSeparation ? "lost_threat_screened" : liveClearance ? "current_threat_separated" : "supported_separation");
+                    oldSightingSeparation ? "lost_threat_screened" :
+                    stalemateClear && !liveClearance ? "non_approaching_stalemate" :
+                    liveClearance ? "current_threat_separated" : "supported_separation");
                 return false;
             }
             bool pressuredTimeout = retryableTimeout && closingSamples == StableTicks;
@@ -475,9 +536,7 @@ namespace Slugchat
             // remain current collision evidence. Consecutive verification,
             // stable body contact and other live threats still gate the handoff.
             if (!visible && frame.tick - Threat.lastSeenTick >= UnseenReleaseTicks) return true;
-            float distance = Mathf.Min(Vector2.Distance(Head(frame), Point(current)),
-                Vector2.Distance(Foot(frame), Point(current)));
-            return distance >= Math.Max(170f, current.preferredSpacing.GetValueOrDefault() + 40f);
+            return NearestDistance(frame, current) >= Math.Max(170f, current.preferredSpacing.GetValueOrDefault() + 40f);
         }
 
         private bool TrackBeamDescent(Observation frame)
@@ -553,14 +612,15 @@ namespace Slugchat
         }
 
         internal DefensePlanContext PlanContext(Observation frame, Room current, ShelterReturnHint hint, string retreatBias,
-            bool rescueEnabled = false)
+            bool rescueEnabled = false, Func<Landmark, float> neighborPenalty = null, Func<string, bool> originRoomSafe = null)
         {
             return new DefensePlanContext(
                 (from, to) => AllowsEscapeStep(from, to) && AllowsRouteEdge(frame, from, to,
                     (a, b) => RouteHazards.ClearEscapeEdge(frame.routeThreats, current, a, b, current.VisualContact, true)),
-                mark => AvoidReturnMouth(frame, mark), hint, retreatBias, frame.nativeRetreatAlly, previous: Previous,
+                mark => AvoidReturnMouth(frame, mark, originRoomSafe), hint, retreatBias, frame.nativeRetreatAlly, previous: Previous,
                 returnPenalty: mark => History.Penalty(frame, Threat, mark),
-                protection: PartnerProtection.Observe(frame, retreatBias, rescueEnabled));
+                protection: PartnerProtection.Observe(frame, retreatBias, rescueEnabled),
+                neighborPenalty: neighborPenalty);
         }
 
         internal long RequestNavigation(Observation frame)
@@ -760,18 +820,27 @@ namespace Slugchat
             }
         }
 
-        internal bool AvoidReturnMouth(Observation frame, Landmark exit)
+        internal bool AvoidReturnMouth(Observation frame, Landmark exit, Func<string, bool> originRoomSafe = null)
         {
             var arrival = frame.ownArrival;
-            return frame.tick < postArrivalUntil && arrival != null && arrival.room == frame.room &&
-                arrival.tileX == exit.tileX && arrival.tileY == exit.tileY;
+            if (frame.tick >= postArrivalUntil || arrival == null || arrival.room != frame.room ||
+                arrival.tileX != exit.tileX || arrival.tileY != exit.tileY)
+                return false;
+            var originRoom = frame.ownEntry == null ? null : frame.ownEntry.room;
+            if (Threat != null && frame.tick - arrival.tick <= 32 &&
+                (DangerLevels.IsEmergency(Threat) ||
+                 Threat.openLine && Vector2.Distance(Head(frame), Point(Threat)) <= 115f) &&
+                !String.IsNullOrEmpty(originRoom) && originRoom != frame.room &&
+                originRoomSafe != null && originRoomSafe(originRoom))
+                return false;
+            return true;
         }
 
         internal void Publish(Observation frame, string phase, string reason)
         {
             if (!Active)
             {
-                if (completion != null && frame.tick <= clearanceUntil)
+                if (SameHandoff(frame) && frame.tick <= LastCompletedTick + 32)
                 {
                     frame.escape = new EscapeObservation { phase = "clear", reason = completion, room = frame.room, controlMode = "normal",
                         episode = completedEpisode, targetId = completedTarget, lastProgressTick = lastProgress,

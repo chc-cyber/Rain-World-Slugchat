@@ -12,12 +12,38 @@ namespace Slugchat
         // where the connected trajectory actually reaches the landing.
         private IEnumerable<PrimitiveEdge> PoleSideJumps(PrimitiveNode from)
         {
+            foreach(var tip in TipGrips(from)) yield return tip;
             var center = room.MiddleOfTile(from.tile);
             var rear = center - Vector2.up * (physics.bodyLength * .5f);
             if (!ChunkClear(rear, physics.rearRadius, false) ||
                 !ChunkClear(rear + Vector2.up * physics.bodyLength, physics.headRadius, false)) yield break;
             for (int side = -1; side <= 1; side += 2)
             {
+                var corner=CornerJump(from,side);
+                if (corner!=null) yield return corner;
+                if (OrdinaryJump.Profile(physics) && PoleSpan.Clear(from.tile,side,knownTile,readTile))
+                {
+                    var far=new PrimitiveNode(from.tile+new IntVector2(7*side,-2),"beam");
+                    if (At(far.tile).Contains(far))
+                    {
+                        var span=Edge("JumpTo",from,far,43,24,1);
+                        span.step.launchMode="pole_span";
+                        yield return span;
+                    }
+                }
+                int row=OrdinaryJump.Profile(physics)?HangingSpan.CatchRow(from.tile,side,knownTile,readTile):-1;
+                if(row>=0)
+                {
+                    var grip=new PrimitiveNode(new IntVector2(from.tile.x+6*side,row),"beam");
+                    if (At(grip.tile).Contains(grip))
+                    {
+                        var hop=Edge("JumpTo",from,grip,38,23,1);
+                        hop.step.launchMode="hanging_span";
+                        yield return hop;
+                    }
+                }
+                var aperture = PoleAperture(from, side);
+                if (aperture != null) yield return aperture;
                 var lip = from.tile + new IntVector2(side * 2, 1);
                 if (Corridor(lip) && Floor(lip) && Ledge(from, new PrimitiveNode(lip, "floor")))
                 {

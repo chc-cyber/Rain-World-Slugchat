@@ -10,6 +10,12 @@ namespace Slugchat
         private Command ExecuteDrop(Player actor, Observation frame, Room room, HashSet<IntVector2> seen, Rect view,
             PrimitiveStep step, IntVector2 from, IntVector2 to, Vector2 landing, int direction, bool dropLanded)
         {
+            if (step.launchMode=="wall_return")
+                return ReturnToWall(actor,frame,room,seen,view,step,from,to);
+            if (step.launchMode=="passage_drop")
+                return PassageMove(actor,frame,room,seen,view,step,from,to,direction);
+            if (step.launchMode == "edge_drop")
+                return WalkOffLedge(actor, frame, room, seen, view, step, from, to);
             if (step.launchMode == "platform_drop")
                 return DropThroughPlatform(actor, frame, room, seen, view, step, from, to);
             if (!detached)
@@ -63,8 +69,49 @@ namespace Slugchat
                 // outward input until both chunks leave the source lip.
                 if (CorridorPose(frame) && !Supported(actor, frame, room, to, "floor")) dropX = outward;
                 if (dropX * outward < 0) dropX = 0;
+                // Another body can arrest the fall while steering already
+                // considers X centered. Keep the confirmed outward axis only
+                // while the rear is still on the lip and the next cell is open.
+                if (OwnedEgress && outward != 0 && frame.peers != null && frame.tick - launchTick >= 4 &&
+                    (frame.bodyMode == "Crawl" || frame.bodyMode == "Default") && frame.footContactY < 0 && frame.headContactY == 0 &&
+                    Math.Abs(frame.vy) < 1f && Math.Abs(frame.footVy) < 1f &&
+                    room.GetTilePosition(actor.bodyChunks[1].pos).y == from.y &&
+                    Math.Abs(actor.bodyChunks[1].pos.x - room.MiddleOfTile(from).x) <= 10f + frame.physics.rearRadius &&
+                    ObservedGroundContact(actor, room, seen, view) &&
+                    room.GetTilePosition(actor.mainBodyChunk.pos) == new IntVector2(to.x, from.y) &&
+                    KnownFloor(room, to, seen, view) && ClearDropSide(room, to, outward, seen, view))
+                {
+                    foreach (var peer in frame.peers)
+                        if (peer != null && peer.visible && peer.slot != frame.slot &&
+                            (OccupiesLanding(peer.x, peer.y, landing) || OccupiesLanding(peer.footX, peer.footY, landing)))
+                        {
+                            receipt.phase = "clearing_occupied_lip";
+                            dropX = outward;
+                            break;
+                        }
+                }
             }
             return new Command { x = dropX, y = frame.bodyMode == "CorridorClimb" && step.inward != null ? step.inward[1] : 0 };
+        }
+
+        private static bool OccupiesLanding(float? x, float? y, Vector2 landing)
+        {
+            return x.HasValue && y.HasValue && (new Vector2(x.Value, y.Value) - landing).sqrMagnitude <= 24f * 24f;
+        }
+
+        private bool ClearDropSide(Room room, IntVector2 to, int direction, HashSet<IntVector2> seen, Rect view)
+        {
+            var side = to + new IntVector2(direction, 0);
+            var above = side + new IntVector2(0, 1);
+            var below = side + new IntVector2(0, -1);
+            if (!KnownOpen(room, side, seen, view) || !KnownOpen(room, above, seen, view) ||
+                !ObserveTile(room, side, seen, view) || !ObserveTile(room, above, seen, view) ||
+                room.GetTile(side).Terrain != Room.Tile.TerrainType.Air || room.GetTile(above).Terrain != Room.Tile.TerrainType.Air ||
+                !ObserveTile(room, below, seen, view)) return false;
+            // Do not push past a peer into an unobserved shaft.
+            return KnownFloor(room, side, seen, view) ||
+                room.GetTile(below).Terrain != Room.Tile.TerrainType.ShortcutEntrance &&
+                KnownFloor(room, below, seen, view) && ObserveTile(room, below + new IntVector2(0, -1), seen, view);
         }
 
         private bool OnDropFloor(Player actor, Observation frame, Room room, HashSet<IntVector2> seen, Rect view,

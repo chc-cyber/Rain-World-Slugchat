@@ -8,7 +8,7 @@ namespace Slugchat
     {
         private static bool EncounterWeapon(PhysicalObject item)
         {
-            return item != null && (item.GetType() == typeof(Rock) || item.GetType() == typeof(Spear));
+            return ItemCatalog.LookupWeapon(item) != null;
         }
 
         private static bool GroundWeaponPose(Player actor, Room current)

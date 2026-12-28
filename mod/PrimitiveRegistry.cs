@@ -8,13 +8,15 @@ namespace Slugchat
     internal sealed class PrimitiveDefinition
     {
         internal readonly string id, executorId;
+        internal readonly MotionContract contract;
         internal readonly Func<Observation, PhysicsProfile, HeldItem[], bool> precondition;
         internal readonly Func<PrimitiveGrid, PrimitiveNode, IEnumerable<PrimitiveEdge>> generateEdges;
         internal readonly Func<PrimitiveStep, PhysicsProfile, bool> validContext;
-        internal PrimitiveDefinition(string id, Func<PrimitiveGrid, PrimitiveNode, IEnumerable<PrimitiveEdge>> generate,
+        internal PrimitiveDefinition(string id, MotionContract contract, Func<PrimitiveGrid, PrimitiveNode, IEnumerable<PrimitiveEdge>> generate,
             Func<PhysicsProfile, bool> ability = null)
         {
             this.id = executorId = id;
+            this.contract = contract;
             precondition = (state, p, inventory) => p != null && p.Usable && p.roomGravity > .15f &&
                 (ability == null || ability(p)) && (state == null || !state.carried && !state.breathControl &&
                 !state.breathSurfacing && state.submersion <= .15f && state.bodyMode != "Stunned");
@@ -27,14 +29,26 @@ namespace Slugchat
     {
         private static readonly PrimitiveDefinition[] catalog =
         {
-            new PrimitiveDefinition("Walk", (g, n) => g.Walk(n)),
-            new PrimitiveDefinition("JumpTo", (g, n) => g.Air(n, false)),
-            new PrimitiveDefinition("PounceTo", (g, n) => g.Pounce(n), p => p.PounceUsable),
-            new PrimitiveDefinition("ClimbBeam", (g, n) => g.Climb(n)),
-            new PrimitiveDefinition("DropFromBeam", (g, n) => g.Air(n, true)),
-            new PrimitiveDefinition("EnterPipe", (g, n) => g.Pipes(n)),
-            new PrimitiveDefinition("CrawlCorridor", (g, n) => g.Crawl(n))
+            new PrimitiveDefinition("Walk", MotionContract.Walk, (g, n) => g.Walk(n)),
+            new PrimitiveDefinition("JumpTo", MotionContract.Jump, (g, n) => g.Air(n, false)),
+            new PrimitiveDefinition("PounceTo", MotionContract.Pounce, (g, n) => g.Pounce(n), p => p.PounceUsable),
+            new PrimitiveDefinition("ClimbBeam", MotionContract.Climb, (g, n) => g.Climb(n)),
+            new PrimitiveDefinition("DropFromBeam", MotionContract.Drop, (g, n) => g.Air(n, true)),
+            new PrimitiveDefinition("EnterPipe", MotionContract.Pipe, (g, n) => g.Pipes(n)),
+            new PrimitiveDefinition("CrawlCorridor", MotionContract.Crawl, (g, n) => g.Crawl(n))
         };
+        internal static IEnumerable<PrimitiveDefinition> Definitions
+        {
+            get { foreach (var definition in catalog) yield return definition; }
+        }
+
+        internal static MotionContract Contract(string kind)
+        {
+            foreach (var item in catalog)
+                if (item.id == kind) return item.contract;
+            return null;
+        }
+
         internal static bool Supports(string kind, PhysicsProfile physics)
         {
             return Supports(kind, null, physics, null);
@@ -63,7 +77,8 @@ namespace Slugchat
             foreach (var item in catalog)
                 if (item.precondition(grid.state, grid.physics, grid.state == null ? null : grid.state.heldItems))
                     foreach (var edge in item.generateEdges(grid, node))
-                        if (edge.step.kind == item.executorId && item.validContext(edge.step, grid.physics))
+                        if (edge.step.kind == item.executorId && item.contract.AcceptsEdge(edge.step) &&
+                            item.validContext(edge.step, grid.physics))
                             yield return edge;
         }
     }
@@ -395,7 +410,7 @@ namespace Slugchat
             return OpenTile(tile);
         }
         private static bool OpenTile(Room.Tile tile)
-        { return !tile.Solid && !tile.wormGrass && !tile.AnyWater; }
+        { return TerrainContact.DryOpen(tile); }
 
         internal bool Floor(IntVector2 p)
         {
@@ -405,7 +420,7 @@ namespace Slugchat
             var t = Tile(below);
             if (t.wormGrass)
                 return false;
-            return t.Solid || t.Terrain == Room.Tile.TerrainType.Floor || FloorSlope(below) || FloorSlope(p);
+            return TerrainContact.FlatSupport(t) || FloorSlope(below) || FloorSlope(p);
         }
 
         internal bool HeadFloorStart(Vector2 head, Vector2 rear)
@@ -424,7 +439,7 @@ namespace Slugchat
             IntVector2 slope;
             float plane;
             if (!NativeMovement.TryFloorSlopeContact(room, contact, radius, contactY, onSlope,
-                Known, out slope, out plane, Tile)) return false;
+                knownTile, out slope, out plane, readTile)) return false;
             // Either center can occupy the air cell beside a native slope.
             foreach (var node in At(slope))
                 if (node.support == "floor")
@@ -439,16 +454,11 @@ namespace Slugchat
         {
             if (!Known(p) || Tile(p).Terrain != Room.Tile.TerrainType.Slope)
                 return false;
-            var left = p + new IntVector2(-1, 0);
+            // A floor always needs solid support below. Preserve this early
+            // rejection before requesting side cells for the slope direction.
             var down = p + new IntVector2(0, -1);
-            // Native IdentifySlope returns UpRight immediately for solid left
-            // and bottom. The opposite side and top are not consulted there.
-            if (!Known(left) || !Known(down) || Tile(down).Terrain != Room.Tile.TerrainType.Solid)
-                return false;
-            if (Tile(left).Terrain == Room.Tile.TerrainType.Solid)
-                return true;
-            var right = p + new IntVector2(1, 0);
-            return Known(right) && Tile(right).Terrain == Room.Tile.TerrainType.Solid;
+            if (!Known(down) || Tile(down).Terrain != Room.Tile.TerrainType.Solid) return false;
+            return new TerrainContact(room, knownTile, readTile).HasFloorSlope(p);
         }
 
         internal bool LowCorridorStart(IntVector2 p)
@@ -464,13 +474,14 @@ namespace Slugchat
                 var t = new IntVector2(p.x, y);
                 if (!Known(t))
                     return false;
-                roof |= Tile(t).Solid;
+                var tile = Tile(t);
+                roof |= tile.Solid || tile.Terrain == Room.Tile.TerrainType.Slope;
             }
 
             return roof;
         }
 
-        private bool HeadClear(IntVector2 p)
+        internal bool HeadClear(IntVector2 p)
         {
             int top = Mathf.FloorToInt((p.y * 20f + 10f + physics.bodyLength + physics.headRadius - 1f) / 20f);
             for (int y = p.y; y <= top; y++)
@@ -579,6 +590,8 @@ namespace Slugchat
             if (from.support != "floor") yield break;
             for (int d = -1; d <= 1; d += 2)
             {
+                var descent = RunningDescentEdge(from, d);
+                if (descent != null) yield return descent;
                 foreach (var to in At(from.tile + new IntVector2(d, 0)))
                     if (to.support == "floor" && ContinuousFloor(from.tile, to.tile))
                         yield return Edge("Walk", from, to, 20f / physics.runSpeed);
@@ -603,6 +616,7 @@ namespace Slugchat
         {
             bool beam=from.support=="beam"||from.support=="horizontalBeam";
             if (from.support != "corridor" && from.support != "floor" && from.support != "pipe" && !beam) yield break;
+            foreach(var turn in ShaftTurns(from)) yield return turn;
             if(beam&&Corridor(from.tile))foreach(var same in At(from.tile))
                 if(same.support=="corridor")yield return Edge("CrawlCorridor",from,same,2f);
             foreach (var delta in new[] { new IntVector2(1, 0), new IntVector2(-1, 0), new IntVector2(0, 1), new IntVector2(0, -1) })
@@ -653,30 +667,55 @@ namespace Slugchat
                 var dx = new IntVector2(direction, 0);
                 var gap = from.tile + dx;
                 var belowGap = gap + new IntVector2(0, -1);
-                if (!Open(belowGap) || !Open(gap) || Tile(gap).Terrain != Room.Tile.TerrainType.Air ||
-                    Tile(belowGap).Terrain != Room.Tile.TerrainType.Air) continue;
+                bool gapAir = Open(gap) && Tile(gap).Terrain == Room.Tile.TerrainType.Air;
+                bool belowOk = Known(belowGap) && !Tile(belowGap).AnyWater && !Tile(belowGap).wormGrass &&
+                    (Tile(belowGap).Terrain == Room.Tile.TerrainType.Air || Tile(belowGap).Terrain == Room.Tile.TerrainType.Slope);
+                if (!gapAir || !belowOk) continue;
                 if (!PounceFloor(from.tile) || !PounceFloor(from.tile - dx)) continue;
 
                 float center = room.MiddleOfTile(from.tile).x;
+                var pole = new PrimitiveNode(from.tile + new IntVector2(7 * direction, 0), "beam");
+                if (At(pole.tile).Contains(pole) &&
+                    PolePounce.Failure(physics, from.tile, pole.tile, knownTile, readTile) == null)
+                {
+                    var grip = Edge("PounceTo", from, pole, PhysicsProfile.PounceCharge + 28, 16, PhysicsProfile.PounceCharge);
+                    grip.step.inward = new[] { direction, 0 };
+                    grip.step.launchMode = PolePounce.Mode;
+                    grip.step.pounceTakeoffX = center + direction * 5.5f;
+                    yield return grip;
+                }
                 // Native crouching can lean forward before both chunks settle.
                 // Test a second alignment when the centered launch falls short.
                 float forward = center + direction * 10f;
                 var edge = PounceEdge(from, direction, center) ?? PounceEdge(from, direction, forward);
+                // A broad window can straddle two different native contacts.
+                // Keep every sweep and try a narrower, supported crouch instead.
+                if (edge == null && OrdinaryJump.VerticalProfile(physics) && physics.pounceImpulse == 9f &&
+                    physics.pounceAirSpeed == 4f)
+                    edge = PounceEdge(from, direction, center + direction * 5.5f, true);
                 if (edge != null) yield return edge;
             }
         }
 
-        private PrimitiveEdge PounceEdge(PrimitiveNode from, int direction, float x)
+        internal const float LipTolerance = 1.875f;
+        private PrimitiveEdge PounceEdge(PrimitiveNode from, int direction, float x, bool precise = false)
         {
             var reserved = new HashSet<IntVector2>(TileComparer.Instance);
             var bank = new IntVector2();
             int flight = 0;
+            RisingBank ramp = null;
             var dx = new IntVector2(direction, 0);
-            for (int sample = -2; sample <= 2; sample++)
+            int samples = precise ? 5 : 2;
+            for (int sample = -samples; sample <= samples; sample++)
             {
-                float offset = sample * (PhysicsProfile.PounceTakeoffTolerance * .5f);
+                float offset = sample * ((precise ? LipTolerance : PhysicsProfile.PounceTakeoffTolerance) / samples);
                 IntVector2 contact;
-                int ticks = PounceLanding(from, direction, x + offset, reserved, out contact);
+                RisingBank approach;
+                int ticks = PounceLanding(from, direction, x + offset, reserved, out contact, out approach);
+                if (precise && (approach != null || (contact.x - from.tile.x) * direction != 9 ||
+                    from.tile.y - contact.y != 1)) return null;
+                if (flight == 0) ramp = approach;
+                else if ((ramp == null) != (approach == null) || ramp != null && ramp.low != approach.low) return null;
                 if (ticks == 0 || flight > 0 && (contact.y != bank.y || Math.Abs(contact.x - bank.x) > 1)) return null;
                 if (flight == 0 || (contact.x - bank.x) * direction < 0) bank = contact;
                 flight = Math.Max(flight, ticks);
@@ -686,7 +725,9 @@ namespace Slugchat
             var edge = Edge("PounceTo", from, new PrimitiveNode(bank, "floor"),
                 flight + PhysicsProfile.PounceCharge + 12, flight, PhysicsProfile.PounceCharge);
             edge.step.inward = new[] { direction, 0 };
+            if (precise) edge.step.launchMode = "lip_pounce";
             edge.step.pounceTakeoffX = x;
+            edge.step.risingBank = ramp;
             edge.step.pounceClearance = new List<IntVector2>(reserved).ToArray();
             return edge;
         }
@@ -694,13 +735,12 @@ namespace Slugchat
         private bool PounceFloor(IntVector2 p)
         {
             var below = p + new IntVector2(0, -1);
-            return Open(p) && Tile(p).Terrain == Room.Tile.TerrainType.Air && HeadClear(p) && Known(below) &&
-                !Tile(below).wormGrass && !Tile(below).AnyWater &&
-                (Tile(below).Solid || Tile(below).Terrain == Room.Tile.TerrainType.Floor);
+            return Open(p) && Known(below) && NativeMovement.DryRunway(Tile(p), Tile(below)) && HeadClear(p);
         }
 
-        private int PounceLanding(PrimitiveNode from, int direction, float midpoint, HashSet<IntVector2> reserved, out IntVector2 bank)
+        private int PounceLanding(PrimitiveNode from, int direction, float midpoint, HashSet<IntVector2> reserved, out IntVector2 bank, out RisingBank ramp)
         {
+            ramp = null;
             trajectoryChecks++;
             bank = new IntVector2();
             float floor = from.tile.y * 20f;
@@ -734,7 +774,15 @@ namespace Slugchat
             for (int tick = 1; tick <= budget; tick++)
             {
                 physics.AdvanceFlight(flight, PhysicsProfile.PounceNativeHold, resolve);
-                if (!clear) return 0;
+                if (!clear)
+                {
+                    // Only hand off descending flight to a verified uphill run.
+                    // Re-sweep the failed interval with just that surface authorized.
+                    ramp = RisingApproach(flight, direction, reserved);
+                    if (ramp == null) return 0;
+                    bank = ramp.landing;
+                    return tick + Mathf.CeilToInt(Math.Abs(room.MiddleOfTile(bank).x - flight.rear.x) / physics.runSpeed);
+                }
                 if (headSupport.HasValue)
                 {
                     if (landed.HasValue && landed.Value.y != headSupport.Value.y) return 0;
@@ -748,6 +796,36 @@ namespace Slugchat
                 if (!SweepChunks(flight.preConnectionHead, flight.head, flight.preConnectionRear, flight.rear, reserved)) return 0;
             }
             return 0;
+        }
+
+        private RisingBank RisingApproach(PhysicsProfile.FlightState f, int direction, HashSet<IntVector2> reserved)
+        {
+            if (f.headVelocity.y >= 0 || f.headVelocity.x * direction <= 0 ||
+                f.headContactY != 0 || f.rearContactY != 0 || physics.runSpeed <= 0) return null;
+            var headTile = room.GetTilePosition(f.preConnectionHead);
+            var entry = Known(headTile) && Tile(headTile).Terrain == Room.Tile.TerrainType.Slope ?
+                headTile : headTile + new IntVector2(0, -1);
+            if (!Known(entry) || Tile(entry).Terrain != Room.Tile.TerrainType.Slope) return null;
+            var ramp = new RisingBank(entry, direction);
+            if (!ramp.Matches(room, Known, Tile)) return null;
+            // The leading chunk must approach from above and intersect the
+            // rising support plane within the next integration step.
+            float plane = NativeMovement.FloorSlopePlane(entry, direction > 0 ?
+                Room.SlopeDirection.UpLeft : Room.SlopeDirection.UpRight, f.preConnectionHead.x);
+            float gap = f.preConnectionHead.y - plane;
+            if (gap < 0 || f.preConnectionHead.y - entry.y * 20f >= 20f + physics.headRadius ||
+                gap > physics.headRadius * 2 + direction * f.headVelocity.x - f.headVelocity.y)
+                return null;
+            // Native slope lift precedes the body connection. Sweeping the
+            // uncorrected head would clip the solid backing the next slope.
+            var head = f.preConnectionHead;
+            head.y = Math.Max(head.y, plane + physics.headRadius * 2f);
+            var rear = f.preConnectionRear;
+            var correction = physics.ConnectionCorrection(head, rear);
+            if (!SweepChunks(f.previousHead, head, f.previousRear, rear, reserved, ramp) ||
+                !SweepChunks(head, head - correction * physics.connectionWeightSymmetry,
+                    rear, rear + correction * (1f - physics.connectionWeightSymmetry), reserved, ramp)) return null;
+            return ramp;
         }
 
         private static Vector2 PounceContactLift(Vector2 previous, Vector2 resolved, IntVector2? support)
@@ -782,6 +860,13 @@ namespace Slugchat
         {
             if (drop && from.support == "floor")
             {
+                if (OrdinaryJump.Profile(physics))
+                {
+                    var recess=Recess(from);
+                    if (recess!=null) yield return recess;
+                    var passage=PassageTransfer(from,false);
+                    if (passage!=null) yield return passage;
+                }
                 var descent = PlatformDescent(from);
                 if (descent != null) yield return descent;
                 yield break;
@@ -792,8 +877,62 @@ namespace Slugchat
             bool confinedMouth = mouth && (Corridor(from.tile) ||
                 Tile(from.tile).Terrain == Room.Tile.TerrainType.ShortcutEntrance);
             if (!drop && !HeadClear(from.tile)) yield break;
+            if (!drop && (from.support=="floor" || from.support=="horizontalBeam") && OrdinaryJump.Profile(physics))
+            {
+                var shelf=ShelfJump(from);
+                if (shelf!=null) yield return shelf;
+            }
+            if (!drop && from.support=="horizontalBeam" && OrdinaryJump.Profile(physics))
+            {
+                var passage=PassageTransfer(from,true);
+                if (passage!=null) yield return passage;
+            }
+            if (!drop && (from.support=="floor" || from.support=="horizontalBeam") &&
+                OrdinaryJump.VerticalProfile(physics) && BarRise.Clear(from.tile,from.support=="floor",knownTile,readTile))
+            {
+                var high=new PrimitiveNode(from.tile+new IntVector2(0,3),"horizontalBeam");
+                if (At(high.tile).Contains(high))
+                {
+                    var rise=Edge("JumpTo",from,high,20,12,6);
+                    rise.step.launchMode="bar_rise";
+                    yield return rise;
+                }
+            }
+            if (!drop && from.support == "floor" && OrdinaryJump.VerticalProfile(physics))
+                for (int side = -1; side <= 1; side += 2)
+                {
+                    if(ShaftTurn.NarrowDrop(from.tile,side,knownTile,readTile))
+                    {
+                        var lower=new PrimitiveNode(from.tile+new IntVector2(side,-3),"floor");
+                        if(At(lower.tile).Contains(lower))
+                        {
+                            var stepDown=Edge("JumpTo",from,lower,32,22,2);
+                            stepDown.step.launchMode="short_drop";
+                            yield return stepDown;
+                        }
+                    }
+                    if (OrdinaryJump.Profile(physics))
+                    {
+                        var running = RunningJump(from, side);
+                        if (running != null) yield return running;
+                        foreach (var rl in RunningLedge(from, side)) yield return rl;
+                    }
+                    var raised = RaisedMouthJump(from, side);
+                    if (raised != null && (Math.Abs(raised.step.landingTile[0] - from.tile.x) == 2 || OrdinaryJump.Profile(physics)))
+                        yield return raised;
+                }
             if (!drop && from.support == "beam")
+            {
                 foreach (var edge in PoleSideJumps(from)) yield return edge;
+                if (OrdinaryJump.Profile(physics))
+                    for (int side = -1; side <= 1; side += 2)
+                    {
+                        var bank = RelayJump(from, side, false);
+                        if (bank != null) yield return bank;
+                        var pole = RelayJump(from, side, true);
+                        if (pole != null) yield return pole;
+                    }
+            }
             int hold = drop || from.support == "beam" ? 0 : Math.Max(1, Mathf.CeilToInt(physics.jumpHoldBoost / physics.jumpBoostDecay));
             int curveKind = from.support == "beam" ? 2 : drop ? 1 : 0;
             var curve = FlightCurve(curveKind, hold);
@@ -860,8 +999,8 @@ namespace Slugchat
                     // Raised poles use native head-cell acquisition and the
                     // controlled two-chunk X trajectory. The generic landing
                     // arc must not resurrect an unattached beam destination.
-                    bool raisedPole = !drop && from.support == "floor" && to.support == "beam" && to.tile.y > from.tile.y;
-                    bool possible = captured || !raisedPole && to.support != "pipe" && Trajectory(from, to, drop, chosenHold, out flight);
+                    bool floorToBeam = !drop && from.support == "floor" && to.support == "beam";
+                    bool possible = captured || !floorToBeam && to.support != "pipe" && Trajectory(from, to, drop, chosenHold, out flight);
                     if (!possible && !drop && hold > 1 && to.support == "corridor")
                         // A lower native jump arc can capture a low aperture without
                         // striking its roof. Do not relax the collision envelope.
@@ -1025,11 +1164,18 @@ namespace Slugchat
 
         private bool ContactLedgeTrajectory(PrimitiveNode from,PrimitiveNode to,int hold,out int flight,out IntVector2 captureAxis)
         {
+            return ContactLedgeTrajectory(from, to, hold, out flight, out captureAxis, null, false);
+        }
+
+        private bool ContactLedgeTrajectory(PrimitiveNode from,PrimitiveNode to,int hold,out int flight,out IntVector2 captureAxis,
+            Vector2? originOverride,bool running)
+        {
             flight=0;captureAxis=new IntVector2(0,0);
             int side=Math.Sign(to.tile.x-from.tile.x);
             if(side==0||!Ledge(from,to))return false;
             float face=room.MiddleOfTile(to.tile).x-side*10f;
-            var state=physics.BeginFlight(0,room.MiddleOfTile(from.tile),side,0f);
+            var startRear=originOverride??room.MiddleOfTile(from.tile);
+            var state=running?physics.BeginRunningJump(startRear,side):physics.BeginFlight(0,startRear,side,0f);
             bool clear=true;
             Action<PhysicsProfile.FlightState,bool> resolve=(current,afterConnection)=> {
                 if(!afterConnection)
@@ -1064,12 +1210,14 @@ namespace Slugchat
             for(int tick=1;tick<budget;tick++)
             {
                 physics.AdvanceFlight(state,hold,resolve);
+                if (running && state.ledgeGrabbed)
+                    state.head = LedgeWallContact(state.head, physics.headRadius, to.tile.x, face, side);
                 if(!clear||!SweepChunks(state.preConnectionHead,state.head,state.preConnectionRear,state.rear))return false;
                 if(state.ledgeCaptured&&room.GetTilePosition(state.head).y==to.tile.y&&CapturePose(state.head,state.rear,new Vector2(side,0)))
                 {flight=grabbedAt>0?grabbedAt:tick;captureAxis=new IntVector2(side,0);return true;}
                 if(state.ledgeGrabbed&&room.GetTilePosition(state.head)+new IntVector2(side,1)==to.tile)
                     if(grabbedAt==0)grabbedAt=tick;
-                if(state.rear.y<room.MiddleOfTile(from.tile).y&&state.rearVelocity.y<0f&&state.head.y<to.tile.y*20f)break;
+                if(state.rear.y<startRear.y&&state.rearVelocity.y<0f&&state.head.y<to.tile.y*20f)break;
             }
             return false;
         }
@@ -1097,6 +1245,27 @@ namespace Slugchat
             }
         }
 
+        internal static bool SameVerticalPole(Room room, IntVector2 hit, IntVector2 target, Func<IntVector2, bool> knownOpen)
+        {
+            if (hit.x != target.x) return false;
+            int low = Math.Min(hit.y, target.y);
+            int high = Math.Max(hit.y, target.y);
+            for (int y = low; y <= high; y++)
+            {
+                var tile = new IntVector2(target.x, y);
+                if (!knownOpen(tile) || !room.GetTile(tile).verticalBeam) return false;
+            }
+            return true;
+        }
+
+        internal static bool SameVerticalPoleOrUnder(Room room, IntVector2 headTile, IntVector2 target,
+            Func<IntVector2, bool> knownOpen, Func<IntVector2, bool> canHangUnder)
+        {
+            return SameVerticalPole(room, headTile, target, knownOpen) ||
+                headTile.x == target.x && canHangUnder(headTile) &&
+                SameVerticalPole(room, headTile + new IntVector2(0, 1), target, knownOpen);
+        }
+
         private bool BeamCaptureTrajectory(PrimitiveNode from, PrimitiveNode to, int hold, out int flight, out IntVector2 captureAxis)
         {
             trajectoryChecks++;
@@ -1109,26 +1278,56 @@ namespace Slugchat
             if (Known(below) && (Tile(below).Solid || Tile(below).Terrain == Room.Tile.TerrainType.Floor))
                 origin.y = from.tile.y * 20f + physics.rearRadius;
             var destination = room.MiddleOfTile(to.tile);
-            if (Mathf.FloorToInt((origin.y + physics.bodyLength) / 20f) > to.tile.y || origin.y + physics.bodyLength + FlightPeak(5, hold) < (to.tile.y - 1) * 20f)
+            if (origin.y + physics.bodyLength + FlightPeak(5, hold) < (to.tile.y - 1) * 20f)
                 return false;
             var state = physics.BeginBeamJump(origin, Math.Sign(destination.x - origin.x));
+            bool risingGrip = OrdinaryJump.VerticalProfile(physics) && to.tile.y > from.tile.y;
             flight = PredictBeamGrip(physics, room, to.tile, state, hold, physics.FlightBudget(state),
-                p => Known(p) && !Tile(p).verticalBeam, (h0, h1, r0, r1) => SweepChunks(h0, h1, r0, r1));
+                p => Known(p) && !Tile(p).verticalBeam,
+                (h0, h1, r0, r1) => SweepChunks(h0, h1, r0, r1, risingGrip: risingGrip),
+                Open, false);
             if (flight > 0) captureAxis = new IntVector2(0, 1);
             return flight > 0;
         }
 
+        internal static int ResolveBeamHold(PhysicsProfile physics, Room room, IntVector2 target,
+            Func<PhysicsProfile.FlightState> startState, int maxHold,
+            Func<IntVector2, bool> canHangUnder, Func<Vector2, Vector2, Vector2, Vector2, bool> clear,
+            out int chosenHold, Func<IntVector2, bool> canOpen = null, bool allowSamePole = false)
+        {
+            for (int h = Math.Max(1, maxHold); h >= 1; h--)
+            {
+                var state = startState();
+                int flight = PredictBeamGrip(physics, room, target, state, h, physics.FlightBudget(state),
+                    canHangUnder, clear, canOpen, allowSamePole);
+                if (flight > 0)
+                {
+                    chosenHold = h;
+                    return flight;
+                }
+            }
+            chosenHold = 0;
+            return 0;
+        }
+
         internal static int PredictBeamGrip(PhysicsProfile physics, Room room, IntVector2 target,
             PhysicsProfile.FlightState state, int hold, int budget, Func<IntVector2, bool> canHangUnder,
-            Func<Vector2, Vector2, Vector2, Vector2, bool> clear)
+            Func<Vector2, Vector2, Vector2, Vector2, bool> clear,
+            Func<IntVector2, bool> canOpen = null, bool allowSamePole = false)
         {
             var destination = room.MiddleOfTile(target);
+            int poleBottomY = target.y;
+            if (allowSamePole && canOpen != null)
+                while (poleBottomY > 0 && canOpen(new IntVector2(target.x, poleBottomY - 1)) &&
+                    room.GetTile(target.x, poleBottomY - 1).verticalBeam)
+                    poleBottomY--;
+            float lowerBoundY = (poleBottomY - 1) * 20f;
             for (int tick = 1; tick <= budget; tick++)
             {
-                // Native vertical-beam attachment is available while rising or
-                // at the apex. Do not invent a later falling capture window.
+                // Native vertical-beam attachment is available throughout
+                // rising, apex and falling phases whenever wantToGrab > 0.
                 physics.AdvanceFlight(state, hold, null);
-                if (state.head.y < state.previousHead.y)
+                if (state.headVelocity.y <= 0f && state.head.y < lowerBoundY)
                     break;
                 if (!clear(state.previousHead, state.preConnectionHead, state.previousRear, state.preConnectionRear) ||
                     !clear(state.preConnectionHead, state.head, state.preConnectionRear, state.rear))
@@ -1136,8 +1335,12 @@ namespace Slugchat
                 var head = state.head;
                 var rear = state.rear;
                 var headTile = room.GetTilePosition(head);
-                bool direct = headTile == target;
-                bool under = headTile == target + new IntVector2(0, -1) && canHangUnder(headTile);
+                bool direct = allowSamePole && canOpen != null
+                    ? SameVerticalPole(room, headTile, target, canOpen)
+                    : headTile == target;
+                bool under = !direct && (allowSamePole && canOpen != null
+                    ? headTile.x == target.x && canHangUnder(headTile) && SameVerticalPole(room, headTile + new IntVector2(0, 1), target, canOpen)
+                    : headTile == target + new IntVector2(0, -1) && canHangUnder(headTile));
                 if (direct || under)
                 {
                     var attached = under ? room.MiddleOfTile(headTile) + Vector2.up * 5f : new Vector2(destination.x, head.y);
@@ -1170,7 +1373,7 @@ namespace Slugchat
             return true;
         }
 
-        private bool SweepChunks(Vector2 oldHead,Vector2 head,Vector2 oldRear,Vector2 rear, HashSet<IntVector2> pounceClearance = null)
+        internal bool SweepChunks(Vector2 oldHead,Vector2 head,Vector2 oldRear,Vector2 rear, HashSet<IntVector2> pounceClearance = null, RisingBank ramp = null, bool risingGrip = false)
         {
             int samples=CaptureSamples(Math.Max(Vector2.Distance(oldHead,head),Vector2.Distance(oldRear,rear)));
             if(samples==0) return false;
@@ -1179,8 +1382,8 @@ namespace Slugchat
             for(int i=1;i<=samples;i++)
             {
                 sweepSamples++;
-                if(!ChunkClear(Vector2.Lerp(oldHead,head,i/(float)samples),physics.headRadius,head.y<oldHead.y,pounceClearance) ||
-                    !ChunkClear(Vector2.Lerp(oldRear,rear,i/(float)samples),physics.rearRadius,rear.y<oldRear.y,pounceClearance)) return false;
+                if(!ChunkClear(Vector2.Lerp(oldHead,head,i/(float)samples),physics.headRadius,head.y<oldHead.y,pounceClearance,ramp,risingGrip ? oldHead.y - (physics.headRadius - .5f) : float.PositiveInfinity) ||
+                    !ChunkClear(Vector2.Lerp(oldRear,rear,i/(float)samples),physics.rearRadius,rear.y<oldRear.y,pounceClearance,ramp,risingGrip ? oldRear.y - (physics.rearRadius - .5f) : float.PositiveInfinity)) return false;
             }
             return true;
         }
@@ -1388,7 +1591,7 @@ namespace Slugchat
             return true;
         }
 
-        internal bool ChunkClear(Vector2 center, float radius, bool descending, HashSet<IntVector2> pounceClearance = null)
+        internal bool ChunkClear(Vector2 center, float radius, bool descending, HashSet<IntVector2> pounceClearance = null, RisingBank ramp = null, float previousBottom = float.PositiveInfinity)
         {
             float r = Math.Max(1f, radius - .5f);
             int minX = Mathf.FloorToInt((center.x - r) / 20f), maxX = Mathf.FloorToInt((center.x + r) / 20f);
@@ -1397,7 +1600,10 @@ namespace Slugchat
             {
                 var at = new IntVector2(x, y);
                 var tile = observedTiles == null && !Known(at) ? unknownTile : Tile(at);
-                bool floorContact = descending && tile.Terrain == Room.Tile.TerrainType.Floor && center.y - r < (y + 1) * 20f;
+                // A body connection can nudge an ascending chunk downward while
+                // both endpoints are still below the one-way platform top.
+                bool floorContact = descending && tile.Terrain == Room.Tile.TerrainType.Floor &&
+                    previousBottom >= (y + 1) * 20f && center.y - r < (y + 1) * 20f;
                 bool open = OpenTile(tile) && !floorContact && (pounceClearance == null ||
                     tile.Terrain != Room.Tile.TerrainType.Slope && tile.Terrain != Room.Tile.TerrainType.ShortcutEntrance);
                 if (open && pounceClearance == null) continue;
@@ -1407,7 +1613,25 @@ namespace Slugchat
                 float nearestY = Mathf.Clamp(center.y, y * 20f, (y + 1) * 20f);
                 float dx = center.x - nearestX, dy = center.y - nearestY;
                 if (dx * dx + dy * dy >= r * r) continue;
-                if (!open) return false;
+                if (!open)
+                {
+                    if (ramp != null && ramp.Contains(at)) continue;
+                    if (pounceClearance != null && tile.Terrain == Room.Tile.TerrainType.Slope &&
+                        !tile.AnyWater && !tile.wormGrass)
+                    {
+                        Room.SlopeDirection slopeDir;
+                        if (NativeMovement.KnownSlopeDirection(room, at, knownTile, readTile, out slopeDir) &&
+                            TerrainContact.Upward(slopeDir))
+                        {
+                            float x0 = Mathf.Clamp(center.x - r, x * 20f, (x + 1) * 20f);
+                            float x1 = Mathf.Clamp(center.x + r, x * 20f, (x + 1) * 20f);
+                            float maxPlane = Math.Max(NativeMovement.FloorSlopePlane(at, slopeDir, x0),
+                                NativeMovement.FloorSlopePlane(at, slopeDir, x1));
+                            if (center.y - r > maxPlane + 1f) continue;
+                        }
+                    }
+                    return false;
+                }
                 pounceClearance.Add(at);
             }
             return true;

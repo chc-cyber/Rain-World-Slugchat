@@ -12,11 +12,19 @@ namespace Slugchat
 
     internal sealed partial class Control
     {
+        internal static bool ActorAirborne(Observation state)
+        {
+            return state != null && !state.grounded && !NativeMovement.EscapeSupported(state) &&
+                state.bodyMode != "CorridorClimb";
+        }
+
         internal NavigationTarget CommittedFollowPoint(Observation state)
         {
             lock (gate)
             {
-                if (intent != "follow" || primitiveExecutor.Source != "follow" || !primitiveExecutor.CommittedFlight)
+                bool airborneFollow = primitiveExecutor.Running && ActorAirborne(state);
+                if (intent != "follow" || primitiveExecutor.Source != "follow" ||
+                    (!primitiveExecutor.CommittedFlight && !airborneFollow))
                     return null;
                 var route = primitiveExecutor.Read();
                 if (route.epoch != state.epoch || route.room != state.room || route.storySession != state.storySession ||
@@ -145,15 +153,16 @@ namespace Slugchat
         {
             penalties.Clear();
             transit.Clear();
-            var feet = new Vector2(frame.footX, frame.footY);
-            var own = room.GetTilePosition(feet);
+            bool onHBeam = NativeMovement.OnHorizontalBeam(frame);
+            var anchor = onHBeam ? new Vector2(frame.x, frame.y) : new Vector2(frame.footX, frame.footY);
+            var own = room.GetTilePosition(anchor);
             var center = room.GetTilePosition(rear);
-            float distance = Vector2.Distance(feet, rear);
+            float distance = Vector2.Distance(anchor, rear);
             bool samePole = distance <= 60f && SharedPole(room, view, own, center);
-            separated = distance <= 110f && !samePole && !SharedSupport(room, view, feet, rear);
+            separated = distance <= 110f && !samePole && !SharedSupport(room, view, anchor, rear);
             bool settlingGrip = samePole && selected.HasValue && selected.Value == own;
             NearSupport = !settlingGrip && !separated && distance <= 60f &&
-                (samePole || Math.Abs(frame.footY - rear.y) > 23f);
+                (samePole || Math.Abs(anchor.y - rear.y) > 23f);
             if (NearSupport) return;
             if (center != partnerTile || origin != own) retryAt = 0;
             partnerTile = center;
@@ -163,13 +172,16 @@ namespace Slugchat
             int side = Math.Sign(head.x - frame.x);
             for (int y = -3; y <= 3; y++)
             for (int x = -4; x <= 4; x++)
-                Add(frame, room, view, known, center + new IntVector2(x, y), head, rear, predicted, side, -1);
+                Add(frame, room, view, known, center + new IntVector2(x, y), head, rear, predicted, side, -1, anchor);
             for (int i = trail.Count - 1; i >= 0; i--)
-                Add(frame, room, view, known, trail[i], head, rear, predicted, side, trail.Count - 1 - i);
+                Add(frame, room, view, known, trail[i], head, rear, predicted, side, trail.Count - 1 - i, anchor);
+            if (penalties.Count == 0 && !settlingGrip && !separated && onHBeam && distance <= 72f &&
+                SharedSupport(room, view, anchor, rear))
+                NearSupport = true;
         }
 
         private void Add(Observation frame, Room room, ActorView view, HashSet<IntVector2> known,
-            IntVector2 tile, Vector2 head, Vector2 rear, Vector2 predicted, int side, int age)
+            IntVector2 tile, Vector2 head, Vector2 rear, Vector2 predicted, int side, int age, Vector2 anchor)
         {
             // Keep the selected grip eligible while the trailing chunk enters
             // its cell. FollowPlan still excludes the start as a new goal.
@@ -188,7 +200,7 @@ namespace Slugchat
             // off its center still leaves vertically separated grips usable.
             bool samePoleColumn = cell.verticalBeam && SharedPole(room, view, tile, partnerTile);
             if (!trail && !separated && side != 0 && (!samePoleColumn && (point.x - rear.x) * side > 0 ||
-                !arriving && (point.x - frame.x) * side <= 4f && Math.Abs(point.y - rear.y) >= Math.Abs(frame.footY - rear.y) - 4f)) return;
+                !arriving && (point.x - frame.x) * side <= 4f && Math.Abs(point.y - rear.y) >= Math.Abs(anchor.y - rear.y) - 4f)) return;
             if (cell.Solid || cell.AnyWater || cell.wormGrass || cell.Terrain == Room.Tile.TerrainType.ShortcutEntrance) return;
             var below = tile + new IntVector2(0, -1);
             if (!cell.AnyBeam && cell.Terrain != Room.Tile.TerrainType.Slope &&
@@ -198,8 +210,7 @@ namespace Slugchat
             float cost = .55f * Math.Abs(spacing - 60f) + .24f * Math.Abs(point.y - predicted.y);
             if (trail || !samePoleColumn && !SharedSupport(room, view, point, rear))
             {
-                if (separated || Vector2.Distance(point, rear) >=
-                    Vector2.Distance(new Vector2(frame.footX, frame.footY), rear) - 8f) return;
+                if (separated || Vector2.Distance(point, rear) >= Vector2.Distance(anchor, rear) - 8f) return;
                 transit.Add(tile);
                 cost += Math.Max(0, age);
             }

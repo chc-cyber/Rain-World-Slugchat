@@ -7,7 +7,6 @@ namespace Slugchat
     {
         private Speech[] chatBubbles = new Speech[0];
         private long historyCursor;
-        private Font bubbleFont;
         private UnifiedChatHud chatHud;
         private bool composing { get { return chatHud != null && chatHud.Typing; } }
         private bool decisionDebugAvailable, decisionDebugEnabled;
@@ -19,6 +18,7 @@ namespace Slugchat
         private void CloseChat()
         {
             if (chatHud != null) chatHud.Hide();
+            chatBubbleHud.Hide();
         }
 
         private void RefreshChat()
@@ -30,56 +30,50 @@ namespace Slugchat
 
         private void OnGUI()
         {
+            DrawQaOverlay();
+            var game = statusGame;
+            if (game == null || !game.processActive || game.manager == null ||
+                game.manager.currentMainLoop != game || GameSessionMode(game) == "menu" ||
+                game.cameras == null || game.cameras.Length == 0)
+            {
+                CloseChat();
+                return;
+            }
             ReadChatEscape(Event.current);
             DrawRuntimeDebug();
             DrawDebugRoute();
             DrawDebugDecision();
-            if (statusGame == null || statusGame.cameras == null || statusGame.cameras.Length == 0)
+            var cam = game.cameras[0];
+            var hud = cam == null ? null : cam.hud;
+            if (hud == null || hud.fContainers == null || hud.fContainers.Length == 0 || game.GamePaused)
             {
                 CloseChat();
+                return;
+            }
+            if (chatHud == null) chatHud = new UnifiedChatHud();
+            chatHud.Draw(game, control.SharedMessages, hud, control.Solo);
+            if (Event.current.type != EventType.Repaint) return;
+            if (!chatHud.ChatAvailable || cam.room == null)
+            {
+                chatBubbleHud.Hide();
                 DrawActorStatusHud(null);
                 return;
             }
-            Event e = Event.current;
-            var camera = statusGame.cameras[0];
-            var hud = camera == null ? null : camera.hud;
-            if (hud != null && hud.fContainers != null && hud.fContainers.Length > 0 &&
-                !statusGame.GamePaused && GameSessionMode(statusGame) != "menu")
+            chatBubbleHud.Begin(hud.fContainers[hud.fContainers.Length - 1]);
+            foreach (Speech msg in chatBubbles)
             {
-                if (chatHud == null) chatHud = new UnifiedChatHud();
-                chatHud.Draw(statusGame, control.SharedMessages, hud, control.Solo);
-            }
-            else CloseChat();
-            if (bubbleFont == null)
-                bubbleFont = Font.CreateDynamicFontFromOSFont(new string[] { "Microsoft YaHei", "SimHei", "Arial" }, 16);
-            Rect? last = null;
-            var bubbles = new Rect?[4];
-            int margin = ChatBubbleHud.ScreenMargin;
-            var viewport = new Rect(margin, margin, Screen.width - 2 * margin, Screen.height - 2 * margin);
-            RoomCamera cam = statusGame.cameras[0];
-            for (int i = e.type == EventType.Repaint && cam != null && cam.room != null ? chatBubbles.Length - 1 : -1; i >= 0; i--)
-            {
-                Speech msg = chatBubbles[i];
-                if (tick - msg.tick > 180) break;
-                if (!Conversation.ValidSlot(msg.speaker)) continue;
-                int index = msg.speaker - 1;
+                if (!Conversation.ValidSlot(msg.speaker) || msg.room != cam.room.abstractRoom.name) continue;
                 var scope = SpeechFrame(msg.epochSlot);
                 if (msg.epochSlot != 0 && (scope == null || msg.room != scope.room || msg.epoch != scope.epoch)) continue;
-                if (msg.room != cam.room.abstractRoom.name) continue;
-                if (bubbles[index].HasValue) continue;
-                Player actor = FindActorSlot(statusGame, msg.speaker);
+                Player actor = FindActorSlot(game, msg.speaker);
                 if (actor == null || actor.room != cam.room || actor.inShortcut) continue;
-                Vector2 at = cam.ReturnFContainer("Midground").LocalToScreen(actor.mainBodyChunk.pos - cam.pos);
-                at.x *= Screen.width / (float)Futile.screen.pixelWidth;
-                at.y *= Screen.height / (float)Futile.screen.pixelHeight;
-                if (at.x < 0 || at.x > Screen.width || at.y < 0 || at.y > Screen.height) continue;
-                Rect? bounds = chatBubbleHud.Draw(bubbleFont, msg.speaker, msg.text,
-                    new Vector2(at.x, Screen.height - at.y), viewport, last);
-                if (!bounds.HasValue) continue;
-                bubbles[index] = bounds;
-                last = bounds;
+                var graphics = actor.graphicsModule as PlayerGraphics;
+                var head = graphics != null && graphics.head != null ? graphics.head.pos : actor.mainBodyChunk.pos;
+                Vector2 at = cam.ReturnFContainer("Midground").LocalToScreen(head - cam.pos);
+                if (at.x < 0 || at.x >= Futile.screen.pixelWidth || at.y < 0 || at.y >= Futile.screen.pixelHeight) continue;
+                chatBubbleHud.Offer(msg, at, chatHud.SeatColor(msg.speaker), tick);
             }
-            DrawActorStatusHud(bubbles);
+            DrawActorStatusHud(chatBubbleHud.End());
         }
 
         private Observation SpeechFrame(int slot)

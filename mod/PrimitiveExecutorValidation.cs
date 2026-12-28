@@ -91,7 +91,7 @@ namespace Slugchat
                 var failure = SurfaceFailure(actor, frame, room, seen, view, step, true);
                 if (failure != null) return failure;
             }
-            if (step.kind != "Walk" || input.jump || input.x == 0 || !frame.grounded) return null;
+            if (step.kind != "Walk" || step.launchMode == RunningDescent.Mode || input.jump || input.x == 0 || !frame.grounded) return null;
             var to = new IntVector2(step.landingTile[0], step.landingTile[1]);
             float targetX = room.MiddleOfTile(to).x;
             bool descending = step.fromSupport == "floor" && step.toSupport == "floor" &&
@@ -105,6 +105,32 @@ namespace Slugchat
                 var below = at + new IntVector2(0, -1);
                 if (KnownTile(room, below, seen, view) && NativeMovement.Floor(room, below) ||
                     KnownTile(room, at, seen, view) && NativeMovement.FloorSlope(room, at)) return null;
+                // Match FloorContact's horizontal footprint so Crawl/edge chunks
+                // contacting a lip or slope face are not falsely rejected.
+                float radius = Mathf.Max(1f, chunk.rad * chunk.terrainSqueeze);
+                float projectedX = chunk.pos.x + input.x * Math.Min(frame.physics.runSpeed, remaining);
+                int footLeft = Mathf.FloorToInt((projectedX - radius + 1f) / 20f);
+                int footRight = Mathf.FloorToInt((projectedX + radius - 1f) / 20f);
+                for (int x = footLeft; x <= footRight; x++)
+                {
+                    var probe = new IntVector2(x, at.y);
+                    var probeBelow = new IntVector2(x, at.y - 1);
+                    if (x == at.x) continue;
+                    if (KnownTile(room, probeBelow, seen, view) && NativeMovement.Floor(room, probeBelow) ||
+                        KnownTile(room, probe, seen, view) && NativeMovement.FloorSlope(room, probe)) return null;
+                }
+                // A jump can hand off on native rear contact with the near
+                // corner of the first tread. The center has not crossed the
+                // seam yet. Only continue toward the adjacent verified tread.
+                var start = new IntVector2(step.takeoffTile[0], step.takeoffTile[1]);
+                if (chunk == actor.bodyChunks[1] && to.y == start.y &&
+                    Math.Sign(to.x - start.x) == input.x && at == start - new IntVector2(input.x, 0) &&
+                    room.GetTilePosition(chunk.pos) == at && KnownOpen(room, at, seen, view) &&
+                    KnownOpen(room, below, seen, view) && KnownFloor(room, below, seen, view) &&
+                    KnownOpen(room, start, seen, view) && KnownFloor(room, start, seen, view) &&
+                    Math.Abs(chunk.pos.x - room.MiddleOfTile(start).x) <= 10f + chunk.rad &&
+                    chunk.pos.y >= start.y * 20f && chunk.pos.y <= start.y * 20f + chunk.rad + 1f)
+                    return null;
                 // On a planned descent the forward projection can already be over
                 // the lower tread while this native contact is still on the lip.
                 if (descending && at.y == step.takeoffTile[1] &&
@@ -127,13 +153,17 @@ namespace Slugchat
                         slope == at - new IntVector2(input.x, 0)) return null;
                 }
                 if (!KnownTile(room, at, seen, view) || !KnownTile(room, below, seen, view)) unknownAhead = true;
+                else if (failureDetail == null)
+                    failureDetail = "walk_forward_" + (chunk == actor.mainBodyChunk ? "head" : "rear") +
+                        "_gap:" + at.x + "," + at.y;
             }
             return unknownAhead ? "walk_forward_support_unseen" : "walk_forward_support_missing";
         }
 
         private bool TravelExpired(Player actor, Observation frame, Room room, PrimitiveStep step)
         {
-            var landing = room.MiddleOfTile(new IntVector2(step.landingTile[0], step.landingTile[1]));
+            var to = new IntVector2(step.landingTile[0], step.landingTile[1]);
+            var landing = room.MiddleOfTile(to);
             float distance;
             if (step.kind == "CrawlCorridor" && step.landingTile[1] > step.takeoffTile[1])
             {
@@ -144,7 +174,26 @@ namespace Slugchat
                 distance = Math.Max(Math.Max(headLeft, rearLeft), Math.Abs(BodyAnchor(actor, frame, step.toSupport).x - landing.x));
             }
             else distance = Math.Max(Vector2.Distance(actor.mainBodyChunk.pos, landing), Vector2.Distance(actor.bodyChunks[1].pos, landing));
-            float speed = frame.physics.runSpeed * (step.kind == "ClimbBeam" || step.kind == "CrawlCorridor" ? .5f : 1f);
+            if (step.toSupport == "horizontalBeam" && frame.animation == "HangFromBeam" &&
+                room.GetTilePosition(actor.mainBodyChunk.pos) == to &&
+                Supported(actor, frame, room, to, step.toSupport) &&
+                BodyNear(actor, frame, room, to, step.toSupport, LandingTolerance(frame.physics)))
+            {
+                var head = actor.mainBodyChunk;
+                var rear = actor.bodyChunks[1];
+                float stillTol = Math.Max(.01f, Math.Min(head.rad, rear.rad) * .025f);
+                float g = Math.Max(0f, actor.gravity);
+                float rod = Math.Max(1f, Vector2.Distance(head.pos, rear.pos));
+                float dx = rear.pos.x - head.pos.x;
+                float swingSpeed = Mathf.Sqrt((rear.pos - rear.lastPos).sqrMagnitude + (g / rod) * dx * dx);
+                if (swingSpeed < bestSwingSpeed - stillTol * .25f)
+                {
+                    bestSwingSpeed = swingSpeed;
+                    progressTick = frame.tick;
+                }
+            }
+            float speed = frame.physics.runSpeed * (step.kind == "ClimbBeam" || step.kind == "CrawlCorridor" ||
+                (BeamSupport(step.toSupport) && BeamPose(frame)) ? .5f : 1f);
             float path = Vector2.Distance(room.MiddleOfTile(new IntVector2(step.takeoffTile[0], step.takeoffTile[1])), landing);
             return Stalled(frame, distance, speed, path);
         }
@@ -164,6 +213,23 @@ namespace Slugchat
             var source = new IntVector2(step.takeoffTile[0], step.takeoffTile[1]);
             var to = new IntVector2(step.landingTile[0], step.landingTile[1]);
             var span = to - source;
+            if (step.kind == "Walk" && step.launchMode == RunningDescent.Mode)
+            {
+                IntVector2 end;
+                if (!OrdinaryJump.Profile(frame.physics)) return "running_descent_profile_changed";
+                if (!RunningDescent.Find(room, source, Math.Sign(span.x), p => KnownTile(room,p,seen,view),
+                    p => room.GetTile(p), out end) || end != to) return "running_descent_terrain_changed";
+                return BodySpaceFailure(actor, frame, room, seen, view);
+            }
+            if(step.launchMode==ShaftTurn.Mode)
+            {
+                bool up=span.y==3;
+                var bottom=up?source:to+new IntVector2(0,-1);
+                if(!OrdinaryJump.VerticalProfile(frame.physics) || !up && span.y!=-2 ||
+                    !ShaftTurn.Clear(bottom,up?span.x:-span.x,p=>KnownTile(room,p,seen,view),p=>room.GetTile(p)))
+                    return "shaft_turn_changed";
+                return BodySpaceFailure(actor,frame,room,seen,view);
+            }
             if (step.launchMode == "shaft_side_exit")
             {
                 if (!pipeContinuation || !arrivalScopeAdopted || receipt.arrival == null ||
@@ -227,13 +293,11 @@ namespace Slugchat
         private static bool KnownFloor(Room room, IntVector2 tile, HashSet<IntVector2> seen, Rect view)
         {
             float plane;
-            return NativeMovement.TryFloorBoundary(room, tile, room.MiddleOfTile(tile).x,
-                p => KnownTile(room, p, seen, view), out plane);
+            return new TerrainContact(room, seen, view).TryFloorBoundary(tile, room.MiddleOfTile(tile).x, out plane);
         }
 
         private static bool KnownTile(Room room, IntVector2 tile, HashSet<IntVector2> seen, Rect view)
-        { return tile.x >= 0 && tile.y >= 0 && tile.x < room.TileWidth && tile.y < room.TileHeight &&
-            (seen != null && seen.Contains(tile) || view.Contains(room.MiddleOfTile(tile))); }
+        { return TerrainContact.Known(room, tile, seen, view); }
 
         private static bool BodyValid(Player actor, PhysicsProfile physics, Room room, float spanMultiplier = 1f)
         {

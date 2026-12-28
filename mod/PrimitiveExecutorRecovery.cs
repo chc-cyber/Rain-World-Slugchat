@@ -107,7 +107,7 @@ namespace Slugchat
             if (AvoidsFailedTakeoff(reason))
             {
                 var failed = failedStepOverride ?? Step;
-                if (ValidStep(failed) && failed.kind == "JumpTo" &&
+                if (ValidStep(failed) && (failed.kind == "JumpTo" || failed.kind == "PounceTo") &&
                     !localAvoidEdges.Exists(edge => edge.Matches(failed.kind, failed.takeoffTile, failed.landingTile)))
                 {
                     var edge = FailedPrimitiveStep.Capture(failed);
@@ -120,8 +120,10 @@ namespace Slugchat
 
         private static bool AvoidsFailedTakeoff(string reason)
         {
-            return reason == "no_native_launch" || reason == "same_column_launch_stalled" ||
-                reason == BeamTakeoffAlignmentObstructed || reason == BeamTakeoffTrajectoryUnreachable;
+            return reason == "tip_jump_returned_to_source" || reason == "no_native_launch" || reason == "same_column_launch_stalled" ||
+                reason == BeamTakeoffAlignmentObstructed || reason == BeamTakeoffTrajectoryUnreachable ||
+                reason == "pounce_prepare_timeout" || reason == "pounce_takeoff_position_deviation" ||
+                reason == "pounce_takeoff_pose_deviation";
         }
 
         private static bool WaitingForPlanner(PrimitivePlan value)
@@ -157,8 +159,8 @@ namespace Slugchat
                 localAvoidEdges.CopyTo(edges, callerEdges);
                 target.avoidEdges = edges;
             }
-            if (!DefenseRetreat && NavigationBudget.Current != null && Planner == PrimitivePlanner.Plan)
-                return PrimitivePlanner.ActivePlan(ref activeSearch, frame, room, seen, view, target, false, target.avoidEdges, retreat);
+            if (!DefenseRetreat && (NavigationBudget.Current != null || exploredFrontiers.Count != 0) && Planner == PrimitivePlanner.Plan)
+                return PrimitivePlanner.ActivePlan(ref activeSearch, frame, room, seen, view, target, false, target.avoidEdges, retreat, reached: exploredFrontiers);
             if (!DefenseRetreat) return Planner(frame, room, seen, view, target, retreat);
             frame.nativeRetreatWeapons = null;
             if (!retreatWeaponSearchSuppressed && SampleRetreatWeapons != null && PrimitivePlanner.CanSeekRetreatWeapon(frame))

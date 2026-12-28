@@ -18,16 +18,19 @@ namespace Slugchat
         internal readonly bool PreferOverheadCover;
         internal readonly RetreatSample Previous;
         internal readonly Func<Landmark, float?> ReturnPenalty;
+        internal readonly Func<Landmark, float> NeighborPenalty;
 
         internal DefensePlanContext(Func<IntVector2, IntVector2, bool> allowEdge = null,
             Func<Landmark, bool> avoidReturnMouth = null, ShelterReturnHint shelterReturnHint = null,
             string retreatBias = null, Vector2? safeAlly = null, bool preferOverheadCover = false,
             Func<RouteThreat, Vector2, Vector2?> nearestThreatPoint = null, RetreatSample previous = default(RetreatSample),
-            Func<Landmark, float?> returnPenalty = null, PartnerProtection protection = null)
+            Func<Landmark, float?> returnPenalty = null, PartnerProtection protection = null,
+            Func<Landmark, float> neighborPenalty = null)
         {
             this.allowEdge = allowEdge;
             Previous = previous;
             ReturnPenalty = returnPenalty;
+            NeighborPenalty = neighborPenalty;
             this.avoidReturnMouth = avoidReturnMouth;
             this.nearestThreatPoint = nearestThreatPoint;
             RetreatBias = retreatBias;

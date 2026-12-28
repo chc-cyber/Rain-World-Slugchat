@@ -136,7 +136,7 @@ namespace Slugchat
             var origin = actor.mainBodyChunk.pos;
             var closest = NativeSelfRescueAim(origin, captor.bodyChunks);
             return closest != null && Visible(room, closest.pos) && room.VisualContact(origin, closest.pos) &&
-                AlliesClearOfThrow(origin + Vector2.up * 6f, origin.x < closest.pos.x ? 1 : -1);
+                AlliesClearOfThrow(origin + Vector2.up * 6f, origin.x < closest.pos.x ? 1 : -1, true, captor);
         }
 
         private Player.InputPackage SelfRescueInput(Player.InputPackage input, Player actor)

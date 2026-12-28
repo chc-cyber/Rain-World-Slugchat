@@ -572,7 +572,7 @@ namespace Slugchat
             Clear("superseded");
             owner = client;
             deadline = now + 6 * Stopwatch.Frequency;
-            actionScript = new ActorActionScript(++nextId, latest, req);
+            actionScript = new ActorActionScript(++nextId, ObservedState(), req);
             latest.actionScript = actionScript.Snapshot();
             return new Reply { ok = true, id = actionScript.Id, actionScript = latest.actionScript };
         }

@@ -1,3 +1,5 @@
+using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using Menu;
 using Menu.Remix.MixedUI;
@@ -7,7 +9,7 @@ namespace Slugchat
 {
     internal sealed partial class UnifiedChatHud
     {
-        private struct Line
+        internal struct Line
         {
             internal int slot;
             internal float indent;
@@ -75,33 +77,68 @@ namespace Slugchat
             }
         }
 
-        private void DrawHistory(Conversation hub, Event evt, float bottom, float width, float height)
+        internal sealed class HistoryLayout
         {
-            var snapshot = hub.Transcript(ref revision);
-            if (snapshot != null || width != lineWidth)
+            internal readonly List<Line> lines = new List<Line>();
+            internal long lastMessageAt;
+            private long revision = -1;
+            private int count;
+            private float lineWidth;
+            private Speech tail;
+            private Conversation source;
+
+            internal void Sync(Conversation hub, float width, ref int scroll, Action<Speech, float, List<Line>> append)
             {
-                if (snapshot != null) history = snapshot;
-                lineWidth = width;
+                bool changedHub = source != hub;
+                bool reflow = changedHub || width != lineWidth;
+                long next = reflow ? -1 : revision;
+                bool reset;
+                var snapshot = hub.Transcript(ref next, count, tail, out reset, reflow);
+                if (snapshot == null) return;
+                if (changedHub || reset) scroll = 0;
                 int previous = lines.Count;
-                lines.Clear();
-                foreach (var msg in history)
+                if (reflow || reset)
                 {
-                    var name = LabelTest.TrimText(msg.speakerName, width * .32f, true, false)
-                        + (msg.speakerDead ? " [死亡]" : "") + "：";
-                    var line = new Line { name = name, slot = msg.speaker,
-                        indent = BodyIndent(msg.speaker, LabelTest.GetWidth(name, false)) };
-                    foreach (string text in LabelTest.WrapText(msg.text, false,
-                        Mathf.Max(40f, width - Pad * 2 - line.indent), true).Split('\n'))
-                    {
-                        line.text = text;
-                        lines.Add(line);
-                        line.name = null;
-                    }
+                    lines.Clear();
+                    count = 0;
+                    tail = null;
+                    lastMessageAt = 0;
+                }
+                foreach (var msg in snapshot)
+                {
+                    append(msg, width, lines);
+                    count++;
+                    tail = msg;
                     lastMessageAt = msg.receivedAt;
                 }
-                if (scrollLines > 0) scrollLines += lines.Count - previous;
+                if (scroll > 0) scroll = Math.Max(0, scroll + lines.Count - previous);
+                lineWidth = width;
+                source = hub;
+                revision = next;
             }
-            float age = (Stopwatch.GetTimestamp() - lastMessageAt) / (float)Stopwatch.Frequency;
+        }
+
+        private static readonly Action<Speech, float, List<Line>> WrapHistory = AppendSpeech;
+        private static void AppendSpeech(Speech msg, float width, List<Line> lines)
+        {
+            var name = LabelTest.TrimText(msg.speakerName, width * .32f, true, false)
+                + (msg.speakerDead ? " [死亡]" : "") + "：";
+            var line = new Line { name = name, slot = msg.speaker,
+                indent = BodyIndent(msg.speaker, LabelTest.GetWidth(name, false)) };
+            foreach (string text in LabelTest.WrapText(msg.text, false,
+                Mathf.Max(40f, width - Pad * 2 - line.indent), true).Split('\n'))
+            {
+                line.text = text;
+                lines.Add(line);
+                line.name = null;
+            }
+        }
+
+        private void DrawHistory(Conversation hub, Event evt, float bottom, float width, float height)
+        {
+            history.Sync(hub, width, ref scrollLines, WrapHistory);
+            var lines = history.lines;
+            float age = (Stopwatch.GetTimestamp() - history.lastMessageAt) / (float)Stopwatch.Frequency;
             float alpha = Typing ? 1f : Mathf.Clamp01(8f - age);
             int visible = Mathf.Clamp((int)((Futile.screen.pixelHeight - bottom - Pad) / height), 0, Typing ? 10 : 4);
             if (composing && !Picking && evt.type == EventType.ScrollWheel)

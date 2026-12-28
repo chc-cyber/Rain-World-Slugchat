@@ -209,13 +209,18 @@ namespace Slugchat
                 now - cue.tick <= 800 && Math.Abs(cue.inwardX) + Math.Abs(cue.inwardY) == 1;
         }
 
+        private static bool ActorHasSupport(Observation state)
+        {
+            return state.grounded || NativeMovement.EscapeSupported(state) || state.bodyMode == "CorridorClimb";
+        }
+
         private bool FollowToward(Observation state, Player actor, Player visiblePartner, Room current,
             HashSet<IntVector2> observed, FollowTrack follow, IntVector2 target, string reason, bool toWitnessedMouth = false)
         {
             if (!follow.ContinueToward(target, actor.mainBodyChunk.pos, current.MiddleOfTile(target), tick))
             { follow.Hold("follow_blocked", state); return false; }
             int direction = Math.Sign(current.MiddleOfTile(target).x - state.x);
-            if (visiblePartner != null && visiblePartner.room == current && direction != 0 &&
+            if (ActorHasSupport(state) && visiblePartner != null && visiblePartner.room == current && direction != 0 &&
                 InLine(state.y, state.footY, visiblePartner.mainBodyChunk.pos.y, visiblePartner.bodyChunks[1].pos.y) &&
                 FollowGap(actor, visiblePartner, direction) < 36f &&
                 FollowGoals.SharedSupport(current, actorView, actor.bodyChunks[1].pos, visiblePartner.bodyChunks[1].pos) &&
@@ -328,13 +333,20 @@ namespace Slugchat
                 partner.animation.value == "ClimbOnBeam" || partner.animation.value == "HangFromBeam" ||
                 partner.animation.value == "StandOnBeam";
             if (!partnerStable || Math.Abs(partner.mainBodyChunk.vel.y) > 5f)
-            { follow.WaitForGoal(state, "waiting_for_partner_support", true); return; }
+            {
+                if (ActorHasSupport(state) || control.CommittedFollowPoint(state) == null)
+                { follow.WaitForGoal(state, "waiting_for_partner_support", true); return; }
+                return;
+            }
             if (FollowSupport(current, observed, partnerRearTile)) follow.Remember(partnerRearTile);
             else if (FollowSupport(current, observed, partnerHeadTile)) follow.Remember(partnerHeadTile);
+            bool onHBeam = NativeMovement.OnHorizontalBeam(state);
+            Vector2 actorAnchor = onHBeam ? actor.mainBodyChunk.pos : actor.bodyChunks[1].pos;
+            float actorLevel = onHBeam ? actor.mainBodyChunk.pos.y : Feet(actor);
             int side = Math.Sign(partner.mainBodyChunk.pos.x - actor.mainBodyChunk.pos.x);
-            bool sameLevel = Math.Abs(Feet(actor) - Feet(partner)) <= 23f;
-            if (sameLevel && side != 0 &&
-                FollowGoals.SharedSupport(current, actorView, actor.bodyChunks[1].pos, partner.bodyChunks[1].pos))
+            bool sameLevel = Math.Abs(actorLevel - Feet(partner)) <= 23f;
+            if (ActorHasSupport(state) && sameLevel && side != 0 &&
+                FollowGoals.SharedSupport(current, actorView, actorAnchor, partner.bodyChunks[1].pos))
             {
                 float approachSpeed = Math.Max(0, (actor.mainBodyChunk.vel.x - partner.mainBodyChunk.vel.x) * side);
                 float stop = 35f + Math.Min(30f, approachSpeed * 4f);

@@ -53,7 +53,7 @@ namespace Slugchat
                 centersRecovered: receipt != null && run.CentersRecovered(frame, previous, receipt, current,
                     seen, current == viewRoom ? playerView : new Rect()),
                 yieldMovement: driver == null ? (Func<bool>)null : () => driver.YieldRetreat(frame, run),
-                passiveGuard: driver != null && driver.IsExecutorWaiting(frame),
+                passiveGuard: driver != null && EscapeRun.NeedsPassiveGuard(frame, danger) && driver.IsExecutorWaiting(frame),
                 counterUnarmed: driver != null && driver.CounterUnarmedThreat(frame, run.IgnoreCounterThroughTick),
                 counterSafe: frame.encounterThreat != null && run.Threat != null &&
                     ItemId(frame.encounterThreat) == run.Threat.creatureId &&
@@ -115,7 +115,14 @@ namespace Slugchat
             string bias = routeControl.RetreatBias(s);
             s.nativeDefensePlan = run.PlanContext(s, current, shelter, bias,
                 bias == "stay_near_ally" && s.combat != null && s.combat.partnerHeld == true &&
-                routeControl.ExplicitRescueEnabled(s));
+                routeControl.ExplicitRescueEnabled(s),
+                neighborPenalty: mark =>
+                {
+                    var memory = CurrentRole.memory;
+                    var dest = memory == null ? null : memory.DestinationRoom(s.room, mark.tileX, mark.tileY);
+                    return dest == null ? 0f : CurrentRole.roomHazards.Penalty(dest, s.tick);
+                },
+                originRoomSafe: origin => !CurrentRole.roomHazards.HasRecent(origin, s.tick));
             s.nativeShelterReturn = shelter;
             s.nativeEscapeStartedTick = run.StartedTick;
             if (trustedPipe)

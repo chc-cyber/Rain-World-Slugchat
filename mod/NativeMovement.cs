@@ -83,28 +83,74 @@ namespace Slugchat
 
         internal static bool CorridorStableSupport(Player actor, Observation state, Room room, Func<IntVector2, bool> known)
         {
+            bool atRest;
+            return ReadCorridorSupport(actor, state, room, known, out atRest);
+        }
+
+        internal static bool ReadCorridorSupport(Player actor, Observation state, Room room, Func<IntVector2, bool> known,
+            out bool atRest)
+        {
+            atRest = false;
             if (!BodyStill(actor, state) || room == null || actor.room != room || known == null ||
                 state.bodyMode != "CorridorClimb" || actor.bodyMode != Player.BodyModeIndex.CorridorClimb ||
                 corridorTurn == null || horizontalSlide == null || verticalSlide == null ||
                 corridorTurn.GetValue(actor) != null || (int)horizontalSlide.GetValue(actor) > 0 || (int)verticalSlide.GetValue(actor) > 0) return false;
             var head = actor.bodyChunks[0]; var rear = actor.bodyChunks[1];
+            // A stationary body can relinquish a failed defense without
+            // claiming that its tile is a usable support or a safe route.
+            var h = room.GetTilePosition(head.pos); var r = room.GetTilePosition(rear.pos);
+            if (!CorridorAtRestClear(room, h, known) || !CorridorAtRestClear(room, r, known))
+                return false;
+            bool safeRest = true;
+            bool inPassage = false;
+            bool inMouth = false;
+            bool graphSupport = true;
             for (int chunkIndex = 0; chunkIndex < 2; chunkIndex++)
             {
                 var chunk = actor.bodyChunks[chunkIndex];
                 var tile = room.GetTilePosition(chunk.pos);
-                if (!InRoom(room, tile) || !known(tile) || room.GetTile(tile).Terrain == Room.Tile.TerrainType.ShortcutEntrance ||
-                    !PrimitiveGrid.CorridorContact(room, tile, known)) return false;
+                foreach (var dir in Custom.fourDirections)
+                    if (!InRoom(room, tile + dir) || !known(tile + dir)) { safeRest = false; graphSupport = false; }
+                if (room.GetTile(tile).Terrain == Room.Tile.TerrainType.ShortcutEntrance || room.GetTile(tile).shortCut > 0)
+                { inMouth = true; graphSupport = false; }
+                else if (PrimitiveGrid.CorridorContact(room, tile, known)) inPassage = true;
+                else
+                {
+                    // One chunk may be over the level receiving floor while
+                    // the rear still has the native crawl grip inside the tube.
+                    var other = room.GetTilePosition(actor.bodyChunks[1 - chunkIndex].pos);
+                    var below = tile + new IntVector2(0, -1);
+                    if (other.y != tile.y || Math.Abs(other.x - tile.x) != 1 || !InRoom(room, below) ||
+                        !known(below) || !room.GetTile(below).Solid || !known(tile + new IntVector2(0, 1))) graphSupport = false;
+                }
                 // Exclude an exact boundary touch from the adjacent tile probe;
                 // the inset scales with this chunk rather than a tile allowance.
                 float radius = chunk.rad * .9999f;
                 for (int x = -1; x <= 1; x++)
                 for (int y = -1; y <= 1; y++)
-                    if (!CorridorIdleClear(room, room.GetTilePosition(chunk.pos + new Vector2(x * radius, y * radius)), known)) return false;
+                {
+                    var probe = room.GetTilePosition(chunk.pos + new Vector2(x * radius, y * radius));
+                    if (!CorridorAtRestClear(room, probe, known)) { safeRest = false; graphSupport = false; }
+                    else if (!CorridorIdleClear(room, probe, known)) graphSupport = false;
+                }
             }
             int samples = Math.Max(1, Mathf.CeilToInt(Vector2.Distance(head.pos, rear.pos) / Math.Min(head.rad, rear.rad)));
             for (int i = 1; i < samples; i++)
-                if (!CorridorIdleClear(room, room.GetTilePosition(Vector2.Lerp(head.pos, rear.pos, i / (float)samples)), known)) return false;
-            return true;
+            {
+                var probe = room.GetTilePosition(Vector2.Lerp(head.pos, rear.pos, i / (float)samples));
+                if (!CorridorAtRestClear(room, probe, known)) { safeRest = false; graphSupport = false; }
+                else if (!CorridorIdleClear(room, probe, known)) graphSupport = false;
+            }
+            if (!safeRest || (!inPassage && !inMouth)) return false;
+            atRest = true;
+            return graphSupport && inPassage;
+        }
+
+        private static bool CorridorAtRestClear(Room room, IntVector2 tile, Func<IntVector2, bool> known)
+        {
+            if (!InRoom(room, tile) || !known(tile)) return false;
+            var value = room.GetTile(tile);
+            return !value.AnyWater && !value.wormGrass;
         }
 
         // A dry adjacent shortcut mouth is native free space while neither
@@ -114,7 +160,7 @@ namespace Slugchat
         {
             if (!InRoom(room, tile) || !known(tile)) return false;
             var value = room.GetTile(tile);
-            return !value.Solid && !value.wormGrass && !value.AnyWater;
+            return TerrainContact.DryOpen(value);
         }
 
         internal static bool OnVerticalBeam(Observation frame)
@@ -133,7 +179,7 @@ namespace Slugchat
         {
             if (!InRoom(room, at)) return false;
             var tile = room.GetTile(at);
-            return !tile.wormGrass && (tile.Solid || tile.Terrain == Room.Tile.TerrainType.Floor ||
+            return !tile.wormGrass && (TerrainContact.FlatSupport(tile) ||
                 FloorSlope(room, at));
         }
 
@@ -141,7 +187,7 @@ namespace Slugchat
         {
             if (!InRoom(room, at) || room.GetTile(at).Terrain != Room.Tile.TerrainType.Slope) return false;
             var slope = room.IdentifySlope(at.x, at.y);
-            return slope == Room.SlopeDirection.UpLeft || slope == Room.SlopeDirection.UpRight;
+            return TerrainContact.Upward(slope);
         }
 
         // Contact and onSlope are sampled after native collision/connection.
@@ -158,16 +204,17 @@ namespace Slugchat
                 !(slopeRadius >= 1f) || Single.IsInfinity(slopeRadius) ||
                 Single.IsNaN(position.x) || Single.IsNaN(position.y) ||
                 Single.IsInfinity(position.x) || Single.IsInfinity(position.y)) return false;
+            var query = new TerrainContact(room, known, readTile);
             var at = room.GetTilePosition(position);
-            if (!KnownSlopeTile(room, at, known)) return false;
-            var current = SlopeTile(room, at, readTile);
-            if (current.Solid || current.wormGrass || current.AnyWater) return false;
+            if (!query.IsKnown(at)) return false;
+            var current = readTile == null ? room.GetTile(at) : readTile(at);
+            if (!TerrainContact.DryOpen(current)) return false;
             var direction = Room.SlopeDirection.Broken;
             var offset = new IntVector2(0, 0);
             bool selected = false;
             if (current.Terrain == Room.Tile.TerrainType.Slope)
             {
-                if (!KnownSlopeDirection(room, at, known, readTile, out direction)) return false;
+                if (!query.KnownSlopeDirection(at, out direction)) return false;
                 selected = true;
             }
             else
@@ -178,40 +225,49 @@ namespace Slugchat
                 var left = at + new IntVector2(-1, 0);
                 if (position.x - slopeRadius <= at.x * 20f)
                 {
-                    if (!KnownSlopeDirection(room, left, known, readTile, out direction)) return false;
+                    if (!query.KnownSlopeDirection(left, out direction)) return false;
                     if (direction != Room.SlopeDirection.Broken)
                     { offset = new IntVector2(-1, 0); selected = true; }
                 }
                 if (!selected && position.x + slopeRadius >= (at.x + 1) * 20f)
                 {
                     var right = at + new IntVector2(1, 0);
-                    if (!KnownSlopeDirection(room, right, known, readTile, out direction)) return false;
+                    if (!query.KnownSlopeDirection(right, out direction)) return false;
                     if (direction != Room.SlopeDirection.Broken)
                     { offset = new IntVector2(1, 0); selected = true; }
                 }
                 if (!selected && position.y - slopeRadius < at.y * 20f)
                 {
                     var below = at + new IntVector2(0, -1);
-                    if (!KnownSlopeDirection(room, below, known, readTile, out direction)) return false;
+                    if (!query.KnownSlopeDirection(below, out direction)) return false;
                     offset = new IntVector2(0, -1);
                     selected = direction != Room.SlopeDirection.Broken;
                 }
                 else if (!selected && position.y + slopeRadius > (at.y + 1) * 20f)
                 {
                     var above = at + new IntVector2(0, 1);
-                    if (!KnownSlopeDirection(room, above, known, readTile, out direction)) return false;
+                    if (!query.KnownSlopeDirection(above, out direction)) return false;
                     offset = new IntVector2(0, 1);
                     selected = direction != Room.SlopeDirection.Broken;
                 }
             }
-            if (!selected || direction != Room.SlopeDirection.UpLeft && direction != Room.SlopeDirection.UpRight)
+            if (!selected || !TerrainContact.Upward(direction))
                 return false;
             if (onSlope != (direction == Room.SlopeDirection.UpRight ? 1 : -1)) return false;
             slope = at + offset;
-            var surface = SlopeTile(room, slope, readTile);
+            var surface = readTile == null ? room.GetTile(slope) : readTile(slope);
             if (surface.wormGrass) return false;
             plane = FloorSlopePlane(slope, direction, position.x);
             return true;
+        }
+
+        // A runway must support a crouched body without a water or grass hazard.
+        // Callers check knowledge, observed geometry changes and headroom.
+        internal static bool DryRunway(Room.Tile space, Room.Tile floor)
+        {
+            return space.Terrain == Room.Tile.TerrainType.Air && !space.AnyWater && !space.wormGrass &&
+                !floor.wormGrass && !floor.AnyWater &&
+                TerrainContact.FlatSupport(floor);
         }
 
         internal static float FloorSlopePlane(IntVector2 slope, Room.SlopeDirection direction, float x)
@@ -236,69 +292,11 @@ namespace Slugchat
 
         internal static bool TryFloorBoundary(Room room, IntVector2 at, float x, Func<IntVector2, bool> known,
             out float plane, Func<IntVector2, Room.Tile> readTile = null)
-        {
-            plane = 0f;
-            if (room == null || Single.IsNaN(x) || Single.IsInfinity(x) || !KnownSlopeTile(room, at, known))
-                return false;
-            var current = SlopeTile(room, at, readTile);
-            if (current.Solid || current.wormGrass || current.AnyWater) return false;
-            var slope = at;
-            if (current.Terrain != Room.Tile.TerrainType.Slope)
-            {
-                slope += new IntVector2(0, -1);
-                if (!KnownSlopeTile(room, slope, known)) return false;
-                var below = SlopeTile(room, slope, readTile);
-                if (below.wormGrass) return false;
-                if (below.Terrain != Room.Tile.TerrainType.Slope)
-                {
-                    if (!below.Solid && below.Terrain != Room.Tile.TerrainType.Floor) return false;
-                    plane = at.y * 20f;
-                    return true;
-                }
-            }
-            Room.SlopeDirection direction;
-            if (!KnownSlopeDirection(room, slope, known, readTile, out direction) ||
-                direction != Room.SlopeDirection.UpLeft && direction != Room.SlopeDirection.UpRight) return false;
-            plane = FloorSlopePlane(slope, direction, x);
-            return true;
-        }
+        { return new TerrainContact(room, known, readTile).TryFloorBoundary(at, x, out plane); }
 
-        private static bool KnownSlopeTile(Room room, IntVector2 at, Func<IntVector2, bool> known)
-        { return InRoom(room, at) && (known == null || known(at)); }
-
-        private static Room.Tile SlopeTile(Room room, IntVector2 at, Func<IntVector2, Room.Tile> readTile)
-        { return readTile == null ? room.GetTile(at) : readTile(at); }
-
-        // Follow Room.IdentifySlope's early returns. In particular, a known
-        // solid left/bottom pair does not need an unrelated right/top cell.
         internal static bool KnownSlopeDirection(Room room, IntVector2 at, Func<IntVector2, bool> known,
             Func<IntVector2, Room.Tile> readTile, out Room.SlopeDirection direction)
-        {
-            direction = Room.SlopeDirection.Broken;
-            if (!KnownSlopeTile(room, at, known)) return false;
-            if (SlopeTile(room, at, readTile).Terrain != Room.Tile.TerrainType.Slope) return true;
-            var left = at + new IntVector2(-1, 0);
-            if (!KnownSlopeTile(room, left, known)) return false;
-            bool leftSolid = SlopeTile(room, left, readTile).Solid;
-            if (!leftSolid)
-            {
-                var right = at + new IntVector2(1, 0);
-                if (!KnownSlopeTile(room, right, known)) return false;
-                if (!SlopeTile(room, right, readTile).Solid) return true;
-            }
-            var below = at + new IntVector2(0, -1);
-            if (!KnownSlopeTile(room, below, known)) return false;
-            if (SlopeTile(room, below, readTile).Solid)
-            {
-                direction = leftSolid ? Room.SlopeDirection.UpRight : Room.SlopeDirection.UpLeft;
-                return true;
-            }
-            var above = at + new IntVector2(0, 1);
-            if (!KnownSlopeTile(room, above, known)) return false;
-            if (SlopeTile(room, above, readTile).Solid)
-                direction = leftSolid ? Room.SlopeDirection.DownRight : Room.SlopeDirection.DownLeft;
-            return true;
-        }
+        { return new TerrainContact(room, known, readTile).KnownSlopeDirection(at, out direction); }
 
         internal static bool Open(Room room, IntVector2 at, Func<IntVector2, bool> observed = null)
         {

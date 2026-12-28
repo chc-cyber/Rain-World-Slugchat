@@ -1,7 +1,9 @@
-param([string]$GameRoot = 'E:\SteamLibrary\steamapps\common\Rain World',
+param([string]$GameRoot = $env:RAIN_WORLD_ROOT,
       [string]$OutputDirectory,
-      [switch]$Qa)
+      [switch]$Qa,
+      [switch]$CoreOnly)
 $ErrorActionPreference = 'Stop'
+if (-not $GameRoot) { throw 'Specify -GameRoot or set RAIN_WORLD_ROOT to your Rain World directory.' }
 . (Join-Path $PSScriptRoot 'tools/qa/NativeBuild.ps1')
 if (-not $OutputDirectory) {
     $OutputDirectory = Join-Path $PSScriptRoot $(if ($Qa) { 'build\slugchat-qa' } else { 'build\slugchat' })
@@ -36,6 +38,9 @@ try {
 } finally { $module.Dispose() }
 if (Test-Path -LiteralPath $normalized) {
     [IO.File]::Replace($normalized, $dll, [System.Management.Automation.Language.NullString]::Value)
+}
+if (!$CoreOnly) {
+    & "$PSScriptRoot/jolly/build.ps1" -GameRoot $GameRoot -OutputDirectory $output | Out-Null
 }
 Copy-Item -LiteralPath "$PSScriptRoot\mod\modinfo.json" -Destination $output
 Write-Output $output

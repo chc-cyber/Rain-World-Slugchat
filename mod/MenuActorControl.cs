@@ -77,7 +77,7 @@ namespace Slugchat
             latest.verifyEncounterAim = null;
             latest.applyEncounterAim = null;
             debugDecision = null;
-            actionRevision++;
+            BumpActionRevision();
         }
 
         private bool MenuInputAuthorized()

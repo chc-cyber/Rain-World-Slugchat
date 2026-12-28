@@ -43,7 +43,7 @@ namespace Slugchat
         private PrimitiveEdge PlatformDescent(PrimitiveNode from)
         {
             int y=PlatformLanding(from.tile,physics,Known,Tile);
-            if (y<0) return null;
+            if (y<0) return LedgeDescent(from);
             foreach (var to in At(new IntVector2(from.tile.x,y)))
                 if (to.support=="floor")
                 {

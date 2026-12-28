@@ -182,6 +182,7 @@ namespace Slugchat
             targetTile = null;
             targetReplanTick = frame.tick;
             reachedFrontier = null;
+            exploredFrontiers.Clear();
             if (resume)
             {
                 receipt.stageReplans = prior.stageReplans;
@@ -213,6 +214,10 @@ namespace Slugchat
         internal RouteIntent CurrentRoute(Observation frame)
         {
             if (!Running) return null;
+            if (lastInput != null && (receipt.phase == "clearing_outlet" || receipt.phase == "clearing_support_lip"))
+                return RouteHazards.Toward(frame, "ground", RouteHazards.Foot(frame) + new Vector2(20f * lastInput.x, 20f * lastInput.y));
+            if (lastInput != null && receipt.phase == "clearing_occupied_lip")
+                return RouteHazards.Toward(frame, "landing", RouteHazards.Head(frame) + Vector2.right * (20f * lastInput.x));
             var point = AtRetreatWeaponWaypoint && !MovingThroughRetreatWeaponWaypoint ?
                 retreatPickupPoint ?? plan.retreatWeaponPoint : null;
             if (point.HasValue) return RouteHazards.Toward(frame, "landing", point.Value);
@@ -357,7 +362,11 @@ namespace Slugchat
             if (pipeContinuation && egressPending)
             {
                 if (frame.tick - receipt.arrival.tick > 120)
-                { End("blocked", "native_pipe_egress_timeout", frame.tick); return Save(frame.tick, actor, new Command()); }
+                {
+                    failureDetail = actor.inShortcut ? "egress_still_in_shortcut" : "egress_exit_tail_stalled";
+                    End("blocked", "native_pipe_egress_timeout", frame.tick);
+                    return Save(frame.tick, actor, new Command());
+                }
                 if (actor.inShortcut) return Save(frame.tick, actor, new Command());
                 var nativeExit = NativeExitTail(actor, live, room, seen, view);
                 if (nativeExit != null)
@@ -423,7 +432,8 @@ namespace Slugchat
                     new IntVector2(mark.tileX, mark.tileY);
                 var targetPosition = mark.x.HasValue && mark.y.HasValue ? new Vector2(mark.x.Value, mark.y.Value) : room.MiddleOfTile(now);
                 observedItemPosition = targetPosition;
-                bool graspNear = Vector2.Distance(actor.mainBodyChunk.pos, targetPosition) <= 35f;
+                float graspRange = NavigationEntities.LiveRange(mark);
+                bool graspNear = Vector2.Distance(actor.mainBodyChunk.pos, targetPosition) < graspRange;
                 targetWithinGrasp = graspNear;
                 bool moved = targetTile.HasValue && Math.Max(Math.Abs(targetTile.Value.x - now.x), Math.Abs(targetTile.Value.y - now.y)) >= 2;
                 var currentStep = Step;
@@ -463,7 +473,7 @@ namespace Slugchat
             }
             if (HasPendingRetreatWeapon && attemptedRetreatPickups.Contains(plan.retreatWeapon))
                 ResolveRetreatWeaponWaypoint(frame.tick, "native_target_grasp_unconfirmed");
-            if (HasPendingRetreatWeapon && (!live.retreatPickupEnabled || LiveHasRetreatWeapon(live)))
+            if (HasPendingRetreatWeapon && (!live.retreatPickupEnabled || PrimitivePlanner.HasEffectiveRetreatWeapon(live)))
                 ResolveRetreatWeaponWaypoint(frame.tick, "retreat_weapon_pickup_not_needed");
             if (!Running) return Save(frame.tick, actor, new Command());
             if (HasPendingRetreatWeapon && !AtRetreatWeaponWaypoint &&
@@ -502,7 +512,14 @@ namespace Slugchat
                 }
                 ResetStep(frame.tick);
             }
-            if (WaitForPlan(frame.tick)) return Save(frame.tick, actor, new Command());
+            if (WaitForPlan(frame.tick))
+            {
+                // Clear the physical mouth from its own receipt. No input is
+                // derived from a partial path, and the planner clock keeps running.
+                var tail = Running && pipeContinuation && WaitingForPlanner(plan)
+                    ? ReleaseOutlet(actor, live, room, seen, view) : null;
+                return Save(frame.tick, actor, tail ?? new Command());
+            }
             if (doorWaitSince >= 0)
             {
                 doorWaitSince = -1;
@@ -537,19 +554,32 @@ namespace Slugchat
                 if (pipeContinuation && plan != null && plan.status == "waiting")
                 {
                     if (frame.tick - receipt.arrival.tick >= 120)
+                    {
+                        failureDetail = WaitingForPlanner(plan) ? "egress_waiting_for_planner" :
+                            WaitingForSupport(plan) ? "egress_waiting_for_support" : "egress_no_safe_support";
                         End("blocked", "native_pipe_egress_timeout", frame.tick);
+                    }
                     else
                     {
                         receipt.phase = "waiting_for_egress_support";
                         egressPending = true;
+                        var release = ReleaseOutlet(actor, live, room, seen, view);
+                        if (release != null) return Save(frame.tick, actor, release);
                     }
                     return Save(frame.tick, actor, new Command());
                 }
                 var target = pipeContinuation ? EgressTarget(actor, room) : receipt.target;
-                if (!pipeContinuation && ItemTarget && targetWithinGrasp && plan != null && plan.status == "complete")
+                if (!pipeContinuation && ItemTarget && plan != null && plan.status == "complete")
                 {
                     AwaitGrasp(frame.tick);
-                    return Save(frame.tick, actor, PickupFinish(actor, live, room, seen, view, observedItemPosition.Value));
+                    if (targetWithinGrasp && observedItemPosition.HasValue)
+                        return Save(frame.tick, actor, PickupFinish(actor, live, room, seen, view, observedItemPosition.Value));
+                    if (NativeMovement.OnVerticalBeam(live) && observedItemPosition.HasValue &&
+                        observedItemPosition.Value.y > actor.mainBodyChunk.pos.y)
+                        return Save(frame.tick, actor, new Command { y = 1, nativeNavigationItem = receipt.target.id });
+                    if (observedItemPosition.HasValue)
+                        return Save(frame.tick, actor, PickupFinish(actor, live, room, seen, view, observedItemPosition.Value));
+                    return Save(frame.tick, actor, new Command { nativeNavigationItem = receipt.target.id });
                 }
                 bool hasPointTarget = pipeContinuation || !DefenseRetreat;
                 if (hasPointTarget && plan != null && (plan.status == "complete" || plan.status == "waiting") && AtTarget(actor, live, room, target))
@@ -582,7 +612,12 @@ namespace Slugchat
                     if (supportWaitSince < 0) supportWaitSince = frame.tick;
                     if (frame.tick - supportWaitSince >= SupportWaitTicks)
                         End("blocked", "waiting_for_support_timeout", frame.tick);
-                    else receipt.phase = "waiting_for_support";
+                    else
+                    {
+                        receipt.phase = "waiting_for_support";
+                        var release = ReleaseSupportLip(actor, live, room, seen, view);
+                        if (release != null) return Save(frame.tick, actor, release);
+                    }
                 }
                 else
                 {
@@ -643,12 +678,6 @@ namespace Slugchat
             if (MovingThroughRetreatWeaponWaypoint && (input == null || input.nativeRetreatPickupItem == null))
                 ResolveRetreatWeaponWaypoint(frame.tick, "retreat_weapon_candidate_unavailable");
             return Save(frame.tick, actor, input ?? new Command());
-        }
-
-        private static bool LiveHasRetreatWeapon(Observation frame)
-        {
-            return frame.heldItems != null && Array.Exists(frame.heldItems, item => item.throwable &&
-                (item.itemType == "Spear" || item.itemType == "Rock" || item.itemType == "FlareBomb"));
         }
 
         private bool RetreatWeaponWindowOpen(Observation frame, Room room)
@@ -712,7 +741,7 @@ namespace Slugchat
             }
             var weapon = supported && frame.itemPickupCandidateKnown && frame.itemPickupCandidate == item &&
                 !ActorInputReceipt.Keys(frame).pickup ? RetreatPickupCandidate(actor, item) : null;
-            if (weapon != null && weapon.firstChunk != null)
+            if (weapon != null && weapon.firstChunk != null && PredatorProfiles.Of(live.danger).Accepts(weapon.GetType().Name))
             {
                 var point = weapon.firstChunk.pos;
                 var tile = room.GetTilePosition(point);
@@ -757,10 +786,11 @@ namespace Slugchat
                 input.x != Math.Sign(step.landingTile[0] - step.takeoffTile[0]) || ActorInputReceipt.Keys(frame).pickup ||
                 plan.retreatWeapon != null && (retreatWeaponWaypointResolved || frame.itemPickupCandidate != plan.retreatWeapon) ||
                 retreatWeaponSearchSuppressed && frame.itemPickupCandidate == receipt.retreatWeapon ||
-                attemptedRetreatPickups.Contains(frame.itemPickupCandidate)) return;
+                attemptedRetreatPickups.Contains(frame.itemPickupCandidate) ||
+                !PrimitivePlanner.CanSeekRetreatWeapon(live)) return;
 
             var weapon = RetreatPickupCandidate(actor, frame.itemPickupCandidate);
-            if (weapon == null || weapon.firstChunk == null) return;
+            if (weapon == null || weapon.firstChunk == null || !PredatorProfiles.Of(live.danger).Accepts(weapon.GetType().Name)) return;
             var point = weapon.firstChunk.pos;
             var tile = room.GetTilePosition(point);
             var rear = room.GetTilePosition(actor.bodyChunks[1].pos);
@@ -798,9 +828,27 @@ namespace Slugchat
         private Command PickupFinish(Player actor, Observation frame, Room room, HashSet<IntVector2> seen, Rect view, Vector2 item)
         {
             if (!Running) return new Command();
+            if (NativeMovement.OnVerticalBeam(frame))
+            {
+                var grip = room.GetTilePosition(actor.mainBodyChunk.pos);
+                int y = 0;
+                if (item.y > actor.mainBodyChunk.pos.y + 4f &&
+                    KnownOpen(room, grip + new IntVector2(0, 1), seen, view) &&
+                    (room.GetTile(grip + new IntVector2(0, 1)).verticalBeam ||
+                     frame.animation != "BeamTip" && !room.GetTile(grip + new IntVector2(0, 1)).horizontalBeam))
+                    y = 1;
+                else if (item.y < actor.mainBodyChunk.pos.y - 12f &&
+                    KnownOpen(room, grip + new IntVector2(0, -1), seen, view) &&
+                    room.GetTile(grip + new IntVector2(0, -1)).verticalBeam)
+                    y = -1;
+                return new Command { x = 0, y = y, nativeNavigationItem = receipt.target.id };
+            }
             var headTile = room.GetTilePosition(actor.mainBodyChunk.pos);
             var rearTile = room.GetTilePosition(actor.bodyChunks[1].pos);
             bool low = item.y < actor.mainBodyChunk.pos.y - frame.physics.headRadius;
+            bool high = !actor.standing && item.y > actor.mainBodyChunk.pos.y + frame.physics.headRadius &&
+                frame.grounded && !room.GetTile(headTile).AnyBeam &&
+                KnownOpen(room, new IntVector2(rearTile.x, rearTile.y + 1), seen, view);
             bool solid = room.GetTile(headTile.x, rearTile.y - 1).Solid && room.GetTile(rearTile.x, rearTile.y - 1).Solid;
             int x = Steer(actor, item.x, false);
             var offset = Vector2.right * x * (frame.physics.headRadius + frame.physics.rearRadius);
@@ -811,7 +859,8 @@ namespace Slugchat
                 !KnownOpen(room, room.GetTilePosition(actor.bodyChunks[1].pos + offset), seen, view) ||
                 !KnownTile(room, belowHead, seen, view) || !KnownTile(room, belowRear, seen, view) ||
                 !NativeMovement.Floor(room, belowHead) || !NativeMovement.Floor(room, belowRear)) x = 0;
-            return new Command { x = x, y = low && solid && frame.grounded && BodyValid(actor, frame.physics, room) ? -1 : 0,
+            int pickY = high ? 1 : (low && solid && frame.grounded && BodyValid(actor, frame.physics, room) ? -1 : 0);
+            return new Command { x = x, y = pickY,
                 nativeNavigationItem = receipt.target.id };
         }
 
@@ -819,14 +868,10 @@ namespace Slugchat
         {
             var from = new IntVector2(step.takeoffTile[0], step.takeoffTile[1]);
             var to = new IntVector2(step.landingTile[0], step.landingTile[1]);
+            var contract = PrimitiveRegistry.Contract(step.kind);
+            if (contract == null) { End("blocked", "unsupported_primitive", frame.tick); return new Command(); }
             if (step.kind == "PounceTo") return ExecutePounce(actor, frame, room, seen, view, step, from, to);
-            var landing = SupportPoint(actor, frame, room, to, step.toSupport);
-            int direction = Math.Sign(to.x - from.x);
-            bool leavingPole = LeavingSourcePole(actor, room, step);
-            bool capture = !leavingPole && CaptureObserved(actor, frame, room, step, seen, view);
-            bool dropLanded = OnDropFloor(actor, frame, room, seen, view, step, to);
-            bool surface = SurfaceStep(step) || capture || step.kind == "DropFromBeam" && detached && frame.grounded;
-            if (step.kind == "EnterPipe")
+            if (contract.finish == FinishRule.Passage)
             {
                 var failure = ObservedTileFailure(room, from, seen, view, "pipe_mouth", true) ??
                     ObservedTileFailure(room, to, seen, view, "pipe_landing", true);
@@ -838,10 +883,38 @@ namespace Slugchat
                 return new Command();
             }
             if (step.toSupport == "floor" && !KnownTile(room, to + new IntVector2(0, -1), seen, view) &&
-                !NativeMovement.FloorSlope(room, to))
+                !new TerrainContact(room, seen, view).HasFloorSlope(to))
             { End("blocked", "landing_support_unseen", frame.tick); return new Command(); }
-            if (graspSinceTick >= 0 ? frame.tick - graspSinceTick > 80 : surface ? step.kind != "ClimbBeam" && !dropLanded && TravelExpired(actor, frame, room, step) :
-                receipt.phase != "aligning_beam_takeoff" && frame.tick - (launched ? launchTick : stepTick) > Math.Max(80, step.flightTicks * 3 + 30))
+            var landing = SupportPoint(actor, frame, room, to, step.toSupport);
+            int direction = Math.Sign(to.x - from.x);
+            bool leavingPole = LeavingSourcePole(actor, room, step);
+            bool capture = !leavingPole && CaptureObserved(actor, frame, room, step, seen, view);
+            bool dropLanded = OnDropFloor(actor, frame, room, seen, view, step, to);
+            bool surface = contract.finish == FinishRule.Surface || capture ||
+                contract.Allows(MotionContact.DropFloor) && detached && frame.grounded;
+            // A frontier is a request to look again, not a final point
+            // requiring a stationary body. Replan from the actual landing
+            // once both centers have crossed into the boundary column.
+            if (step.kind == "Walk" && from.y == to.y && direction != 0 &&
+                plan.status == "frontier" && receipt.stepIndex + 1 == plan.steps.Length &&
+                !pipeContinuation && !retreat && (receipt.target.kind == "exit" || receipt.target.kind == "portal") &&
+                HasStepInput(frame.tick) && frame.grounded && !BeamPose(frame) && !CorridorPose(frame) &&
+                room.GetTilePosition(actor.bodyChunks[1].pos) == to &&
+                room.GetTilePosition(actor.mainBodyChunk.pos).x == to.x &&
+                Math.Abs(frame.vx) < frame.physics.horizontalAcceleration &&
+                Math.Abs(frame.footVx) < frame.physics.horizontalAcceleration &&
+                FloorContact(room,actor.bodyChunks[1]) && KnownFloor(room,to,seen,view) &&
+                BodyNear(actor,frame,room,to,"floor",LandingTolerance(frame.physics)))
+            {
+                Advance(frame.tick);
+                return new Command();
+            }
+            // Grip and charge have their own phase timers. A captured landing
+            // switches from the flight clock to the existing progress budget.
+            bool caughtBeam = capture && BeamSupport(step.toSupport) && BeamPose(frame) && NativeBeamContact(actor, frame, room);
+            if (graspSinceTick >= 0 ? frame.tick - graspSinceTick > 80 :
+                surface || caughtBeam ? contract.deadline != DeadlineRule.Grip && !dropLanded && TravelExpired(actor, frame, room, step) :
+                receipt.phase != "aligning_beam_takeoff" && contract.Expired(step, frame.tick - (launched ? launchTick : stepTick)))
             {
                 if (capture && launched && step.kind == "JumpTo" && step.toSupport == "corridor" &&
                     direction != 0 && frame.animation == "LedgeCrawl" &&
@@ -874,6 +947,8 @@ namespace Slugchat
             switch (step.kind)
             {
                 case "Walk":
+                    if (step.launchMode == RunningDescent.Mode)
+                        return ExecuteRunningDescent(actor, frame, room, seen, view, step, from, to, direction);
                     return ExecuteWalk(actor, frame, room, seen, view, step, from, to, landing, capture);
 
                 case "JumpTo":
@@ -1017,7 +1092,7 @@ namespace Slugchat
                 actionRevision = frame.actionRevision,
                 x = head.pos.x, y = head.pos.y, vx = head.vel.x, vy = head.vel.y,
                 footX = rear.pos.x, footY = rear.pos.y, footVx = rear.vel.x, footVy = rear.vel.y,
-                standing = actor.standing, animation = actor.animation == null ? null : actor.animation.value,
+                standing = actor.standing, peers = frame.peers, animation = actor.animation == null ? null : actor.animation.value,
                 bodyMode = actor.bodyMode == null ? null : actor.bodyMode.value, jumpStun = actor.jumpStun, canJump = actor.canJump,
                 facing = actor.flipDirection, jumpCharge = actor.superLaunchJump, nativeMotion = frame.nativeMotion,
                 appliedInput = frame.appliedInput, appliedInputFinal = frame.appliedInputFinal,

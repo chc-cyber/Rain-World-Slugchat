@@ -64,7 +64,10 @@ namespace Slugchat
         public int holdFrames, flightTicks;
         public float cost, minGravity, maxGravity;
         public float? pounceTakeoffX;
+        internal IntVector2[] tipClearance;
         internal IntVector2[] pounceClearance;
+        internal RisingBank risingBank;
+        internal bool poleAperture;
 
         internal string InferredLaunchMode()
         {
@@ -78,8 +81,7 @@ namespace Slugchat
 
     public sealed class PrimitivePlan
     {
-        public string status, reason;
-        internal string failureDetail;
+        public string status, reason, failureDetail;
         public PrimitiveStep[] steps;
         public PhysicsProfile physics;
         public float cost;
@@ -245,6 +247,14 @@ namespace Slugchat
                 boost = ordinary ? jumpHoldBoost : 0f };
         }
 
+        internal FlightState BeginRunningJump(Vector2 rear, int direction)
+        {
+            var state = BeginFlight(0, rear, direction, direction * runSpeed);
+            state.headVelocity.x += direction * 1f * jumpMultiplier;
+            state.rearVelocity.x = direction * runSpeed * (4f / 4.2f);
+            return state;
+        }
+
         // Standing MovementUpdate applies horizontal input before Jump rewrites
         // the Y impulses. A settled takeoff therefore has one ground-control
         // increment, rather than instant runSpeed or an invented stopped X arc.
@@ -278,6 +288,12 @@ namespace Slugchat
             return Math.Sign(target - center - speed * (airborne ? 3f : 2f));
         }
 
+        internal Vector2 ConnectionCorrection(Vector2 head, Vector2 rear)
+        {
+            var separation = head - rear;
+            return separation.normalized * (separation.magnitude - bodyLength) * connectionElasticity;
+        }
+
         // Resolver is called once after native dry-air integration, before the
         // connection, to resolve known terrain and set contacts; then once after
         // the connection to query forward/above tiles at the actual new centers.
@@ -295,8 +311,7 @@ namespace Slugchat
             state.integratedHead = state.head; state.integratedRear = state.rear;
             if (resolve != null) resolve(state, false);
             state.preConnectionHead = state.head; state.preConnectionRear = state.rear;
-            var separation = state.head - state.rear;
-            var correction = separation.normalized * (separation.magnitude - bodyLength) * connectionElasticity;
+            var correction = ConnectionCorrection(state.head, state.rear);
             var headCorrection = correction * connectionWeightSymmetry;
             var rearCorrection = correction * (1f - connectionWeightSymmetry);
             state.head -= headCorrection; state.headVelocity -= headCorrection;

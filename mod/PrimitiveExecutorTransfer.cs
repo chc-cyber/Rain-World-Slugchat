@@ -46,6 +46,8 @@ namespace Slugchat
             if (!Running || arrivalScopeAdopted || !EnteringPipe || receipt.entry == null || receipt.arrival == null ||
                 receipt.arrival.id != receipt.entry.id || receipt.arrival.action != receipt.id || receipt.arrival.room != frame.room ||
                 frame.slot != receipt.slot || frame.storySession != receipt.storySession) return false;
+            exploredFrontiers.Clear();
+            reachedFrontier = null;
             observedSolids.Clear();
             lastSupport = null;
             floorContactTick = -1;
@@ -99,7 +101,9 @@ namespace Slugchat
         {
             if (receipt.stepIndex + 1 >= plan.steps.Length) return false;
             var next = plan.steps[receipt.stepIndex + 1];
-            return ValidStep(next) && next.kind == "ClimbBeam" && BeamSupport(next.fromSupport) &&
+            return ValidStep(next) && (next.kind == "ClimbBeam" ||
+                Step.launchMode=="bar_rise" && next.kind=="JumpTo" && next.launchMode=="bar_shelf") &&
+                BeamSupport(next.fromSupport) &&
                 (support == "horizontalBeam") == (next.fromSupport == "horizontalBeam") &&
                 next.takeoffTile[0] == tile.x && next.takeoffTile[1] == tile.y;
         }
@@ -113,11 +117,36 @@ namespace Slugchat
         private bool TryAdoptNativeSupportAndReplan(Player actor, Observation frame, Room room, HashSet<IntVector2> seen, Rect view)
         {
             var step = Step;
-            if (!ValidStep(step) || step.kind == "EnterPipe" || step.kind == "PounceTo" || ShaftExitPending(actor, frame, room, step)) return false;
+            var contract = ValidStep(step) ? PrimitiveRegistry.Contract(step.kind) : null;
+            if (contract == null || ShaftExitPending(actor, frame, room, step)) return false;
+            if (step.kind == "PounceTo" && pounceChargeTick < 0 && !PounceInFlight && step.fromSupport == "floor" &&
+                TargetSupport(frame) == "floor" && (frame.bodyMode == "Stand" || frame.bodyMode == "Crawl") &&
+                frame.footContactY < 0 && NativeMovement.BodyStill(actor, frame) && ObservedGroundContact(actor, room, seen, view))
+            {
+                var pounceAt = room.GetTilePosition(FloorAnchor(actor, room));
+                if (pounceAt.y != step.takeoffTile[1] &&
+                    Math.Abs(frame.footY - room.MiddleOfTile(step.takeoffTile[0], step.takeoffTile[1]).y) > LandingTolerance(frame.physics) &&
+                    !AtTakeoff(actor, frame, room, new IntVector2(step.takeoffTile[0], step.takeoffTile[1]), "floor") &&
+                    Supported(actor, frame, room, pounceAt, "floor") && BodySpaceFailure(actor, frame, room, seen, view) == null)
+                {
+                    Replan("takeoff_level_changed", actor, frame, room, seen, view, frame.physics, step);
+                    return true;
+                }
+            }
+            if (contract.recovery == RecoveryRule.Owned) return false;
             if (step.kind == "Walk" && walkLandingDeadline >= 0 && frame.grounded)
             {
-                Replan("native_support_changed", actor, frame, room, seen, view, frame.physics);
-                return true;
+                var landAt = room.GetTilePosition(FloorAnchor(actor, room));
+                bool sameFlatWalk = step.takeoffTile[1] == step.landingTile[1] && landAt.y == step.takeoffTile[1] &&
+                    landAt.x >= Math.Min(step.takeoffTile[0], step.landingTile[0]) &&
+                    landAt.x <= Math.Max(step.takeoffTile[0], step.landingTile[0]) &&
+                    KnownFloor(room, landAt, seen, view) && ObservedGroundContact(actor, room, seen, view);
+                walkLandingDeadline = -1;
+                if (!sameFlatWalk)
+                {
+                    Replan("native_support_changed", actor, frame, room, seen, view, frame.physics);
+                    return true;
+                }
             }
             string support = TargetSupport(frame);
             bool changed = lastSupport != support;
@@ -125,13 +154,30 @@ namespace Slugchat
             var at = room.GetTilePosition(support == "floor" ? FloorAnchor(actor, room) : BodyAnchor(actor, frame, support));
             if (!Supported(actor, frame, room, at, support) || BodySpaceFailure(actor, frame, room, seen, view) != null) return false;
             var end = new IntVector2(step.landingTile[0], step.landingTile[1]);
-            if (EnteringBeamCorridor(actor, frame, room, step, end) && KnownOpen(room, end, seen, view)) return false;
+            // A vertical displacement need not change the support *name*.
+            // Do not steer horizontally at a stale jump origin from another level.
+            if (!launched && step.kind == "JumpTo" && step.fromSupport == "floor" && support == "floor" &&
+                (frame.bodyMode == "Stand" || frame.bodyMode == "Crawl") && frame.footContactY < 0 && at.y != step.takeoffTile[1] &&
+                Math.Abs(frame.footY - room.MiddleOfTile(step.takeoffTile[0], step.takeoffTile[1]).y) > LandingTolerance(frame.physics) &&
+                !AtTakeoff(actor, frame, room, new IntVector2(step.takeoffTile[0], step.takeoffTile[1]), "floor") &&
+                NativeMovement.BodyStill(actor, frame) && ObservedGroundContact(actor, room, seen, view))
+            {
+                Replan("takeoff_level_changed", actor, frame, room, seen, view, frame.physics, step);
+                return true;
+            }
+            if (step.launchMode==ShaftTurn.Mode && support=="corridor" && HasStepInput(frame.tick) &&
+                at.x==(end.y>step.takeoffTile[1]?step.takeoffTile[0]:end.x) &&
+                at.y>=Math.Min(step.takeoffTile[1],end.y) && at.y<=Math.Max(step.takeoffTile[1],end.y)) return false;
+            if (EnteringBeamCorridor(actor, frame, room, step, end) && KnownOpen(room, end, seen, view) ||
+                ClimbingIntoMouth(actor, frame, room, step, end, seen, view)) return false;
             // At a low entrance the head can be inside while the rear still
             // touches the floor outside. The jump owns this handoff.
             if (step.kind == "JumpTo" && launched && step.toSupport == "corridor" &&
                 receipt.stepIndex + 1 < plan.steps.Length && KnownOpen(room, end, seen, view))
             {
                 var next = plan.steps[receipt.stepIndex + 1];
+                if ((step.launchMode == "raised_mouth" || step.launchMode == "beam_tip") && detached && receipt.inputTick > 0 &&
+                    OwnedLipContact(actor, frame, room, step, next, end, seen, view)) return false;
                 // A one-cell throat goes straight to EnterPipe. The head
                 // already rests inside the planned lip while the rear can
                 // still be below it. Do not steer back to the launch floor.
@@ -153,10 +199,26 @@ namespace Slugchat
             // A planned capture/landing is consumed normally. Only an unexpected
             // real support changes the start of the same target and action.
             if (support == step.toSupport && BodyNear(actor, frame, room, end, support, LandingTolerance(frame.physics))) return false;
+            // A confirmed return to the lower tip after free flight is
+            // evidence against this edge for this action only. A transient
+            // HangUnderVerticalBeam on the upper pole still owns the jump.
+            if (launched && detached && step.launchMode == "beam_tip" && step.toSupport == "beam" &&
+                end.x == step.takeoffTile[0] && end.y > step.takeoffTile[1] &&
+                frame.animation == "ClimbOnBeam" && HasStepInput(frame.tick) &&
+                frame.tick - launchTick > step.flightTicks &&
+                room.GetTilePosition(actor.mainBodyChunk.pos) == new IntVector2(end.x,step.takeoffTile[1]))
+            {
+                Replan("tip_jump_returned_to_source",actor,frame,room,seen,view,frame.physics,step);
+                return true;
+            }
             if (launched && NativeMovement.OnVerticalBeam(frame) && LeavingSourcePole(actor, room, step)) return false;
             if (launched && step.kind == "JumpTo" && support == "beam" && step.fromSupport == "floor" &&
                 step.InferredLaunchMode() == "floor_raised_beam" && step.takeoffTile[0] == end.x &&
                 OnTargetPole(actor, room, seen, view, end)) return false;
+            if (launched && detached && step.launchMode == "bar_rise" && frame.animation == "HangFromBeam" &&
+                room.GetTilePosition(actor.mainBodyChunk.pos) == end && room.GetTile(end).horizontalBeam &&
+                KnownOpen(room,end,seen,view) && NextClimbsFrom(end, step.toSupport) && HasStepInput(frame.tick) &&
+                CaptureObserved(actor,frame,room,step,seen,view)) return false;
             // JumpTo can hand a native grip to the following climb before the
             // midpoint reaches the landing row. Keep the stricter settle test.
             if (launched && detached && step.kind == "JumpTo" && support == "beam" &&
@@ -166,7 +228,7 @@ namespace Slugchat
             bool same = !detached && (support == step.fromSupport || BeamSupport(support) && BeamSupport(step.fromSupport));
             // Before launch the takeoff is the only expected floor for a jump.
             int lowestFloor = step.kind == "JumpTo" && !launched ? step.takeoffTile[1] : Math.Min(step.takeoffTile[1], end.y);
-            bool lower = support == "floor" && (step.kind == "Walk" || step.kind == "JumpTo") &&
+            bool lower = support == "floor" && contract.recovery == RecoveryRule.LowerFloor &&
                 at.y < lowestFloor && (at.x - step.takeoffTile[0]) * Math.Sign(end.x - step.takeoffTile[0]) > 0;
             var start = new IntVector2(step.takeoffTile[0], step.takeoffTile[1]);
             bool offDescent = receipt.phase == "descending_walk" && support == "floor" &&
@@ -190,9 +252,10 @@ namespace Slugchat
         {
             if (receipt.stepIndex + 1 >= plan.steps.Length || ShaftExitPending(actor, frame, room, step)) return false;
             var next = plan.steps[receipt.stepIndex + 1];
-            if (!ValidStep(next)) return false;
+            var arrival = ValidStep(next) ? PrimitiveRegistry.Contract(next.kind) : null;
+            if (arrival == null) return false;
             var at = new IntVector2(next.takeoffTile[0], next.takeoffTile[1]);
-            if (next.kind == "EnterPipe")
+            if (arrival.entry == EntryRule.Mouth)
             {
                 var end = new IntVector2(step.landingTile[0], step.landingTile[1]);
                 bool narrow = next.inward != null && next.inward.Length == 2 &&
@@ -207,8 +270,15 @@ namespace Slugchat
                     Supported(actor, frame, room, at, TargetSupport(frame));
             }
             if (next.takeoffTile[0] != step.landingTile[0] || next.takeoffTile[1] != step.landingTile[1]) return false;
-            if (next.kind == "PounceTo") return frame.grounded && PounceTakeoffAligned(frame, room, next, at);
-            return next.kind == "JumpTo" ? AtTakeoff(actor, frame, room, at, next.fromSupport) :
+            if (next.kind == "JumpTo" && (next.launchMode == "running_ledge" || next.launchMode == "running_floor" ||
+                next.launchMode == "running_beam" || next.launchMode == "running_grip") && frame.grounded && !BeamPose(frame))
+            {
+                int dir = Math.Sign(next.landingTile[0] - next.takeoffTile[0]);
+                float offset = (frame.x - room.MiddleOfTile(at).x) * dir;
+                if (dir != 0 && offset >= -20f && offset <= 12f) return true;
+            }
+            if (arrival.entry == EntryRule.Charged) return frame.grounded && PounceTakeoffAligned(frame, room, next, at);
+            return arrival.entry == EntryRule.Takeoff ? AtTakeoff(actor, frame, room, at, next.fromSupport) :
                 BodyNear(actor, frame, room, at, next.fromSupport, LandingTolerance(frame.physics)) &&
                 Supported(actor, frame, room, at, next.fromSupport);
         }
@@ -222,6 +292,58 @@ namespace Slugchat
             float top = (below.y + 1) * 20f;
             return actor.mainBodyChunk.pos.y - frame.physics.headRadius < top ||
                 actor.bodyChunks[1].pos.y - frame.physics.rearRadius < top;
+        }
+
+        private Command ReleaseSupportLip(Player actor, Observation frame, Room room, HashSet<IntVector2> seen, Rect view)
+        {
+            // The rear can be pinned on the side of a one-tile tread. Its
+            // center has no graph node. Move only into the same column over
+            // the verified floor immediately below, then recollect support.
+            if (DefenseRetreat || !actor.Consious || actor.inShortcut || frame.carried || frame.submersion > .12f ||
+                frame.bodyMode != "Stand" || frame.footContactY != -1 || frame.breathControl || frame.breathSurfacing ||
+                frame.animation == "GetUpOnBeam" || frame.animation == "GetUpToBeamTip" ||
+                actor.enteringShortCut.HasValue) return null;
+            var rear = actor.bodyChunks[1];
+            var at = room.GetTilePosition(rear.pos);
+            var below = at + new IntVector2(0, -1);
+            if (room.GetTilePosition(actor.mainBodyChunk.pos) != at + new IntVector2(0, 1) ||
+                !KnownOpen(room, below, seen, view) || room.GetTile(below).Terrain != Room.Tile.TerrainType.Air ||
+                !KnownFloor(room, below, seen, view) || !ObserveTile(room, below + new IntVector2(0, -1), seen, view)) return null;
+            int side = Math.Sign(room.MiddleOfTile(at).x - rear.pos.x);
+            var lip = below - new IntVector2(side, 0);
+            if (side == 0 || room.GetTilePosition(rear.pos - Vector2.right * (side * (rear.rad * rear.terrainSqueeze - 1f))).x != lip.x ||
+                !ObserveTile(room, lip, seen, view) || !room.GetTile(lip).Solid) return null;
+            bool still = NativeMovement.BodyStill(actor, frame);
+            bool continuing = lastInput != null && lastInput.x == side && lastInput.y == 0 && !lastInput.jump &&
+                Math.Abs(frame.vy) < 1f && Math.Abs(frame.footVy) < 1f && frame.footVx * side >= -.5f;
+            if (!still && !continuing) return null;
+            receipt.phase = "clearing_support_lip";
+            return new Command { x = side };
+        }
+
+        private Command ReleaseOutlet(Player actor, Observation frame, Room room, HashSet<IntVector2> seen, Rect view)
+        {
+            if (!OwnedEgress || frame.tick - receipt.arrival.tick >= 120 || frame.bodyMode != "CorridorClimb" ||
+                !(WaitingForSupport(plan) || WaitingForPlanner(plan)) || !actor.Consious || actor.inShortcut ||
+                frame.carried || frame.submersion > .12f || frame.breathControl || frame.breathSurfacing ||
+                actor.enteringShortCut.HasValue) return null;
+            var mouth = new IntVector2(receipt.arrival.tileX, receipt.arrival.tileY);
+            if (room.GetTilePosition(actor.bodyChunks[1].pos) != mouth ||
+                room.GetTile(mouth).Terrain != Room.Tile.TerrainType.ShortcutEntrance) return null;
+            foreach (var offset in Custom.fourDirections)
+                if (!ObserveTile(room, mouth + offset, seen, view)) return null;
+            var dir = room.ShorcutEntranceHoleDirection(mouth);
+            if (Math.Abs(dir.x) + Math.Abs(dir.y) != 1) return null;
+            var front = mouth + dir;
+            var next = front + dir;
+            var headTile = room.GetTilePosition(actor.mainBodyChunk.pos);
+            if ((headTile != front && headTile != next) ||
+                !KnownOpen(room, front, seen, view) || !ObserveTile(room, front, seen, view) ||
+                !PrimitiveGrid.CorridorContact(room, front, p => KnownTile(room, p, seen, view)) ||
+                !KnownOpen(room, next, seen, view) || !ObserveTile(room, next, seen, view) ||
+                room.GetTile(next).Terrain == Room.Tile.TerrainType.ShortcutEntrance) return null;
+            receipt.phase = "clearing_outlet";
+            return new Command { x = dir.x, y = dir.y };
         }
 
         private Command NativeExitTail(Player actor, Observation frame, Room room, HashSet<IntVector2> seen, Rect view)
@@ -260,7 +382,8 @@ namespace Slugchat
             if (HasPendingRetreatWeapon && plan.retreatWeaponStepCount >= 0)
                 limit = Math.Min(limit, plan.retreatWeaponStepCount);
             int first = receipt.stepIndex;
-            bool landed = (current.kind == "JumpTo" || current.kind == "DropFromBeam") && launched && detached &&
+            var policy = PrimitiveRegistry.Contract(current.kind);
+            bool landed = policy != null && policy.finish == FinishRule.Landing && launched && detached &&
                 frame.grounded && frame.tick > launchTick && receipt.inputTick > 0;
             if (landed)
             {
@@ -285,8 +408,8 @@ namespace Slugchat
             for (int i = first; i < limit; i++)
             {
                 var candidate = plan.steps[i];
-                if (!SurfaceStep(candidate) && previous != null &&
-                    (candidate.kind == "JumpTo" || candidate.kind == "DropFromBeam" || candidate.kind == "PounceTo") &&
+                var candidatePolicy = PrimitiveRegistry.Contract(candidate.kind);
+                if (previous != null && candidatePolicy != null && candidatePolicy.RequiresLaunch &&
                     Vector2.Dot(anchor - room.MiddleOfTile(new IntVector2(previous.landingTile[0], previous.landingTile[1])), axis) > LandingTolerance(frame.physics) &&
                     !RequiredTakeoffReady(actor, frame, room, candidate))
                 { Replan("required_takeoff_passed", actor, frame, room, seen, view, frame.physics, candidate); return; }
@@ -352,6 +475,7 @@ namespace Slugchat
                 var end = Step;
                 if (!TrySpendReplan("observed_frontier", controlledActor, tick, end)) return;
                 reachedFrontier = new IntVector2(end.landingTile[0], end.landingTile[1]);
+                exploredFrontiers.Add(reachedFrontier.Value);
                 plan = null;
                 receipt.stepIndex = 0;
                 ResetStep(tick);
@@ -393,14 +517,13 @@ namespace Slugchat
             if (HasPendingRetreatWeapon && !FlatRetreatWeaponApproach &&
                 plan.retreatWeaponStepCount == receipt.stepIndex + 1) return false;
             var next = plan.steps[receipt.stepIndex + 1];
-            if (ValidStep(next) && step.kind == "CrawlCorridor" && next.kind == "EnterPipe" &&
+            if (ValidStep(next) && SurfaceStep(step) && AllowsContact(step, MotionContact.PipeApproach) && next.kind == "EnterPipe" &&
                 next.inward != null && next.inward.Length == 2 &&
                 (Math.Abs(next.takeoffTile[0] - step.landingTile[0]) + Math.Abs(next.takeoffTile[1] - step.landingTile[1])) * 20f <=
                     plan.physics.bodyLength + Math.Max(plan.physics.headRadius, plan.physics.rearRadius))
                 return Math.Sign(step.landingTile[0] - step.takeoffTile[0]) == next.inward[0] &&
                     Math.Sign(step.landingTile[1] - step.takeoffTile[1]) == next.inward[1];
-            if (!ValidStep(next) || step.kind != next.kind ||
-                step.kind != "Walk" && step.kind != "ClimbBeam" && step.kind != "CrawlCorridor") return false;
+            if (!ValidStep(next) || step.kind != next.kind || !SurfaceStep(step)) return false;
             int dx = step.landingTile[0] - step.takeoffTile[0], dy = step.landingTile[1] - step.takeoffTile[1];
             return next.takeoffTile[0] == step.landingTile[0] && next.takeoffTile[1] == step.landingTile[1] &&
                 Math.Sign(next.landingTile[0] - next.takeoffTile[0]) == Math.Sign(dx) &&

@@ -320,7 +320,7 @@ namespace Slugchat
             agreementText = agreementRoom = null;
             agreementX = agreementY = null;
             lastAgreement = null;
-            actionRevision++;
+            BumpActionRevision();
         }
 
         private void PublishRendezvous(Observation state)

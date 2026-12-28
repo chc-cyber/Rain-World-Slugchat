@@ -63,7 +63,7 @@ namespace Slugchat
             PrimitiveStep step, IntVector2 end)
         {
             return step.toSupport == "corridor" && BeamSupport(step.fromSupport) &&
-                (step.kind == "ClimbBeam" || step.kind == "CrawlCorridor") &&
+                AllowsContact(step, MotionContact.BeamToCorridor) &&
                 frame.bodyMode == "CorridorClimb" && CorridorContact(room, end) &&
                 (room.GetTilePosition(actor.mainBodyChunk.pos) == end ||
                  room.GetTilePosition(actor.bodyChunks[1].pos) == end);
@@ -78,19 +78,32 @@ namespace Slugchat
             return Math.Abs(actor.mainBodyChunk.pos.x - room.MiddleOfTile(from).x) < 12f;
         }
 
+        private static bool AllowsContact(PrimitiveStep step, MotionContact contact)
+        {
+            var contract = PrimitiveRegistry.Contract(step.kind);
+            return contract != null && contract.Allows(contact);
+        }
+
         private static bool SurfaceStep(PrimitiveStep step)
-        { return ValidStep(step) && (step.kind == "Walk" || step.kind == "ClimbBeam" || step.kind == "CrawlCorridor"); }
+        {
+            var contract = ValidStep(step) ? PrimitiveRegistry.Contract(step.kind) : null;
+            return contract != null && contract.finish == FinishRule.Surface;
+        }
 
         private static bool CaptureObserved(Player actor, Observation frame, Room room, PrimitiveStep step, HashSet<IntVector2> seen, Rect view)
         {
             if (ValidStep(step) && frame.animation == "LedgeGrab")
                 return LedgeGrabContact(actor, frame, room, step, seen, view);
-            if (ValidStep(step) && step.kind == "JumpTo" && BeamSupport(step.toSupport) && BeamPose(frame))
+            if (ValidStep(step) && AllowsContact(step, MotionContact.BeamCapture) && BeamSupport(step.toSupport) && BeamPose(frame))
             {
                 var beam = new IntVector2(step.landingTile[0], step.landingTile[1]);
-                return BodyValid(actor, frame.physics, room) &&
-                    NativeBeamContact(actor, frame, room) &&
-                    BodyNear(actor, frame, room, beam, step.toSupport, ApproachTolerance(frame.physics));
+                if (!BodyValid(actor, frame.physics, room) || !NativeBeamContact(actor, frame, room)) return false;
+                if (step.toSupport == "beam" || step.toSupport == "verticalBeam")
+                    return PrimitiveGrid.SameVerticalPoleOrUnder(room, room.GetTilePosition(actor.mainBodyChunk.pos), beam,
+                        p => KnownOpen(room, p, seen, view),
+                        p => KnownOpen(room, p, seen, view) && !room.GetTile(p).verticalBeam) ||
+                        BodyNear(actor, frame, room, beam, step.toSupport, ApproachTolerance(frame.physics));
+                return BodyNear(actor, frame, room, beam, step.toSupport, ApproachTolerance(frame.physics));
             }
             if (!ValidStep(step) || frame.animation != "LedgeCrawl" && !(NarrowLanding(step) && CorridorPose(frame))) return false;
             var tile = frame.animation == "LedgeCrawl" && step.kind == "Walk" ?
@@ -111,7 +124,7 @@ namespace Slugchat
 
         private static bool LedgeGrabContact(Player actor, Observation frame, Room room, PrimitiveStep step, HashSet<IntVector2> seen, Rect view)
         {
-            if (step.toSupport != "floor" && step.toSupport != "corridor" || step.kind != "JumpTo" && step.kind != "Walk") return false;
+            if (step.toSupport != "floor" && step.toSupport != "corridor" || !AllowsContact(step, MotionContact.Ledge)) return false;
             if (frame.bodyMode != "Default" && frame.bodyMode != "WallClimb") return false;
             if (step.kind == "JumpTo" && (step.inward == null || step.inward.Length != 2 ||
                 Math.Abs(step.inward[0]) != 1 || step.inward[1] != 0)) return false;
@@ -192,6 +205,13 @@ namespace Slugchat
             if (!BodyValid(actor, frame.physics, room)) return false;
             if (BeamSupport(support) && frame.animation == "HangUnderVerticalBeam" &&
                 room.GetTilePosition(head.pos) + new IntVector2(0, 1) == tile && NativeBeamContact(actor, frame, room)) return true;
+            if (support == "horizontalBeam" && frame.animation == "HangFromBeam" &&
+                room.GetTilePosition(head.pos) == tile && room.GetTile(tile).horizontalBeam)
+            {
+                var bar = SupportPoint(actor, frame, room, tile, support);
+                if (Math.Abs(head.pos.x - bar.x) <= tolerance && Math.Abs(head.pos.y - bar.y) <= tolerance)
+                    return true;
+            }
             if (support == "floor" && SlopeLanding(actor, room, tile, tolerance)) return true;
             if (support == "floor" && tolerance == LandingTolerance(frame.physics) && (FloorContact(room, head) || FloorContact(room, rear)) &&
                 room.GetTilePosition(FloorAnchor(actor, room)).y != tile.y) return false;

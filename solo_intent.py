@@ -321,7 +321,7 @@ def room_food_search(state, planner, *, searched=(), unavailable=(), failed=(), 
 
 
 async def inspect_food_support(game, start, planner, option, tried, deadline, home_target, trace, goal_id, *,
-                               strategy=None, controller=None, require_home=True):
+                               strategy=None, controller=None, require_home=True, ignore_rain=False):
     remembered, plan, work = option
     target = plan.transfers[-1].target
     evidence = {"room": start["room"], "support": [target.kind, target.x, target.y],
@@ -387,7 +387,7 @@ async def inspect_food_support(game, start, planner, option, tried, deadline, ho
             if can_switch_food(state) and (food := (held[0] if held else visible_food(state, excluded, planner))):
                 evidence["foodObserved"] = {"item": food, "tick": state["tick"]}
                 return finish("succeeded", "forage_search_food_observed")
-            if budget.remaining < budget.required + max(0, work + ROOM_SEARCH_SCAN_TICKS - elapsed):
+            if not ignore_rain and budget.remaining < budget.required + max(0, work + ROOM_SEARCH_SCAN_TICKS - elapsed):
                 return finish("blocked", "rain_critical")
             if unapplied_since is not None:
                 action = applied_action(state, coast=True)
@@ -680,12 +680,13 @@ async def execute_solo_intent(game, accepted, planner, deadline, *, trace, phase
             if strategy.on_target == "explore":
                 continuation["continuation"] = "exploration_choices"
             return finish("succeeded", "forage_target_reached", continuation)
-        if (autonomous or persistent and not fed) and not return_for_policy and (retreat_requested or home.urgent):
+        ignore_rain = bool(accepted.get("ignoreRainCritical"))
+        if (autonomous or persistent and not fed) and not return_for_policy and (retreat_requested or (not ignore_rain and home.urgent)):
             return food_blocked("rain_critical", "rain_budget_exhausted")
         default_return = not autonomous and not explicit_continuation and (newly_fed or room_only and fed or fed and not reserve and (
             fed_leg_taken or local_legs >= MAX_LOCAL_LEGS))
         if (reached_shelter and not (persistent and explicit_continuation)
-                or retreat_requested or home.urgent or return_for_policy or default_return):
+                or retreat_requested or (not ignore_rain and home.urgent) or return_for_policy or default_return):
             if home.route is None:
                 return food_blocked("no_current_home_step" if home.shelter else "no_confirmed_home_route", "no_confirmed_home_route")
             result = await execute(state, "return", "shelter", home.shelter,
@@ -710,7 +711,7 @@ async def execute_solo_intent(game, accepted, planner, deadline, *, trace, phase
             food_budget = planner.return_budget(state, "food", witnessed=True, home_target=home_target)
             if strategy is not None:
                 food_budget = strategy.reserve(food_budget)
-            if not fed and food_budget.urgent and home.route is not None:
+            if not ignore_rain and not fed and food_budget.urgent and home.route is not None:
                 retreat_requested = True
                 continue
             # Between local actions the native support graph can briefly be empty.
@@ -762,7 +763,7 @@ async def execute_solo_intent(game, accepted, planner, deadline, *, trace, phase
                     phase_changed(state, "search", state["room"])
                     status, reason, evidence, edge = await inspect_food_support(
                         game, state, planner, option, excluded, deadline, home_target, trace, goal_id, strategy=strategy,
-                        controller=priority, require_home=require_home)
+                        controller=priority, require_home=require_home, ignore_rain=ignore_rain)
                     search_results.append({"room": state["room"], **evidence})
                     support = tuple(evidence["support"][1:])
                     if reason == "forage_support_checked":
@@ -793,6 +794,8 @@ async def execute_solo_intent(game, accepted, planner, deadline, *, trace, phase
                                                     excluded=rejected_exploration | unaffordable,
                                                     preferred=food_route[0] if food_route else None):
                     mouth = portal_key(mark)
+                    if ignore_rain:
+                        break
                     budget = planner.return_budget(state, "exit", mouth, witnessed=True, home_target=home_target)
                     if not strategy.reserve(budget).urgent:
                         break
@@ -811,7 +814,7 @@ async def execute_solo_intent(game, accepted, planner, deadline, *, trace, phase
             else:
                 return finish("blocked", missing_next_step(state, planner.memory))
 
-        if result["reason"] in ("rain_critical", "forage_rain_reserve"):
+        if not ignore_rain and result["reason"] in ("rain_critical", "forage_rain_reserve"):
             # Projected travel can exceed reserve while the current room still has a viable way home.
             retreat_requested = True
             continue

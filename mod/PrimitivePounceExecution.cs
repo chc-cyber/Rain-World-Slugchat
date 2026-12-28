@@ -59,11 +59,13 @@ namespace Slugchat
             PrimitiveStep step, IntVector2 from, IntVector2 to)
         {
             int direction = Math.Sign(to.x - from.x);
-            if (step.fromSupport != "floor" || step.toSupport != "floor" || direction == 0 ||
+            bool pole = step.launchMode == PolePounce.Mode;
+            if (!MotionContract.Pounce.AcceptsEdge(step) || direction == 0 ||
                 step.inward == null || step.inward.Length != 2 || step.inward[0] != direction || step.inward[1] != 0)
             { End("blocked", "pounce_invalid_step", frame.tick); return new Command(); }
 
-            string failure = PounceBankFailure(room, to, seen, view, "pounce_landing");
+            string failure = pole ? PolePounce.Failure(frame.physics, from, to,
+                p => ObserveTile(room,p,seen,view), p => room.GetTile(p)) : PounceBankFailure(room, to, seen, view, "pounce_landing");
             if (failure == null && pounceReleaseTick < 0)
                 failure = PounceBankFailure(room, from, seen, view, "pounce_takeoff");
             if (failure != null) { End("blocked", failure, frame.tick); return new Command(); }
@@ -77,7 +79,10 @@ namespace Slugchat
                     pounceReleaseInputConfirmed && ownedMotion ? motion : null);
 
             if (frame.tick - stepTick >= PouncePrepareTicks)
-            { End("blocked", "pounce_prepare_timeout", frame.tick); return new Command(); }
+            {
+                Replan("pounce_prepare_timeout", actor, frame, room, seen, view, frame.physics, step);
+                return new Command();
+            }
             if (pounceChargeTick >= 0 && frame.tick - pounceChargeTick >= PounceChargeTicks)
             { End("blocked", "pounce_charge_timeout", frame.tick); return new Command(); }
 
@@ -135,6 +140,46 @@ namespace Slugchat
                 Replan("pounce_takeoff_position_deviation", actor, frame, room, seen, view, frame.physics, step);
                 return new Command();
             }
+            // Crouch while the rear still has runway. Walking to the narrow
+            // release window first carries the leading chunk over the edge.
+            // Braking a walk can leave the actor facing back at the lip.
+            // Reserve space for the turn and DownOnFours before lining up
+            // the crouched body. The release envelope remains unchanged.
+            if (pole && actor.standing && frame.facing != direction)
+            {
+                float runway = (originX - midpoint) * direction;
+                float projected = runway - speed * direction * 2f;
+                if (projected < 6f && KnownFloor(room,from + new IntVector2(-direction,0),seen,view))
+                {
+                    receipt.phase = "pounce_backing_up";
+                    return new Command { x = -direction };
+                }
+                if (speed * direction >= -.05f && projected >= 6f || Math.Abs(speed) <= .05f)
+                {
+                    receipt.phase = "pounce_facing";
+                    return new Command { x = direction };
+                }
+            }
+            if ((pole || step.launchMode == "lip_pounce") && !actor.standing && frame.facing != direction)
+            {
+                float runway = (originX - midpoint) * direction;
+                float projected = runway - speed * direction * 2f;
+                if (projected >= 6f && speed * direction >= -.05f || Math.Abs(speed) <= .05f)
+                {
+                    receipt.phase = "pounce_facing";
+                    return new Command { x = direction };
+                }
+            }
+            if ((pole || step.launchMode == "lip_pounce") && actor.standing && frame.facing == direction)
+            {
+                receipt.phase = "pounce_crouching";
+                return new Command { y = -1 };
+            }
+            if ((pole || step.launchMode == "lip_pounce") && Math.Abs(speed) > .05f)
+            {
+                receipt.phase = "pounce_braking";
+                return new Command();
+            }
             if (!aligned)
             {
                 receipt.phase = "pounce_aligning";
@@ -166,7 +211,8 @@ namespace Slugchat
         {
             float originX = step.pounceTakeoffX ?? room.MiddleOfTile(takeoff).x;
             float midpoint = (frame.x + frame.footX) * .5f;
-            return Math.Abs(midpoint - originX) <= PhysicsProfile.PounceTakeoffTolerance &&
+            float tolerance = step.launchMode == PolePounce.Mode || step.launchMode == "lip_pounce" ? PrimitiveGrid.LipTolerance : PhysicsProfile.PounceTakeoffTolerance;
+            return Math.Abs(midpoint - originX) <= tolerance &&
                 room.GetTilePosition(new Vector2(midpoint, frame.footY)).y == takeoff.y;
         }
 
@@ -185,10 +231,23 @@ namespace Slugchat
                 return new Command();
             }
 
+            var ramp = step.risingBank;
+            if (ramp != null && !RampMatches(ramp, room, seen, view))
+            {
+                End("blocked", "pounce_ramp_changed", frame.tick);
+                return new Command();
+            }
             detached |= motion != null && motion.detachedTick > 0;
             string support = NativeMotionTracker.Support(frame);
             var rear = room.GetTilePosition(actor.bodyChunks[1].pos);
-            bool onBank = detached && support == "floor" && frame.footContactY < 0 &&
+            bool pole = step.launchMode == PolePounce.Mode;
+            if (pole && detached && support == "beam" && frame.animation == "ClimbOnBeam" &&
+                room.GetTilePosition(actor.mainBodyChunk.pos) == to)
+            {
+                Advance(frame.tick);
+                return Continue(actor, frame, room, seen, view, step);
+            }
+            bool onBank = !pole && detached && support == "floor" && frame.footContactY < 0 &&
                 PounceOnBank(room, to, rear, direction, seen, view);
             bool offBank = false;
             if (onBank)
@@ -209,9 +268,14 @@ namespace Slugchat
                 settled = 0;
                 var head = room.GetTilePosition(actor.mainBodyChunk.pos);
                 // A rear center in the gap can still have native contact on the bank's lip.
-                bool crossingLip = support == "floor" && rear.y == to.y && (rear.x - to.x) * direction == -1 &&
+                bool crossingLip = !pole && support == "floor" && rear.y == to.y && (rear.x - to.x) * direction == -1 &&
                     PounceOnBank(room, to, head, direction, seen, view);
-                offBank = detached && !crossingLip && (frame.groundedBoth || support == "beam" || support == "ledge");
+                // The native slope solver may support both chunks while the
+                // rear is still below the lip. Keep the original flight deadline.
+                bool ascending = ramp != null && detached && support == "floor" &&
+                    (ramp.Contact(room, actor.mainBodyChunk, p => KnownTile(room, p, seen, view)) ||
+                     ramp.Contact(room, actor.bodyChunks[1], p => KnownTile(room, p, seen, view)));
+                offBank = detached && !ascending && !crossingLip && (frame.groundedBoth || support == "beam" || support == "ledge");
                 if (!offBank) pounceContactSince = -1;
                 else if (pounceContactSince < 0) pounceContactSince = frame.tick;
                 else if (frame.tick - pounceContactSince >= SettleFrames)
@@ -231,6 +295,11 @@ namespace Slugchat
             if (onBank) return new Command();
             if (offBank)
             { receipt.phase = "pounce_confirming_landing_support"; return new Command(); }
+            if (pole)
+            {
+                receipt.phase = "pounce_grip_flight";
+                return new Command { y = frame.tick - pounceReleaseTick >= 7 ? 1 : 0 };
+            }
             receipt.phase = detached && frame.grounded ? "pounce_landing_contact" : "pounce_flight";
             return new Command { x = direction };
         }
@@ -251,21 +320,31 @@ namespace Slugchat
             var below = tile + new IntVector2(0, -1);
             if (failure == null) failure = ObservedTileFailure(room, below, seen, view, location + "_support");
             if (failure != null) return failure;
-            var floor = room.GetTile(below);
-            if (room.GetTile(tile).Terrain != Room.Tile.TerrainType.Air || floor.AnyWater || floor.wormGrass ||
-                !floor.Solid && floor.Terrain != Room.Tile.TerrainType.Floor)
+            if (!NativeMovement.DryRunway(room.GetTile(tile), room.GetTile(below)))
                 return location + "_support_changed";
             return null;
+        }
+
+        private bool RampMatches(RisingBank ramp, Room room, HashSet<IntVector2> seen, Rect view)
+        {
+            return ramp.Matches(room, p => ObserveTile(room, p, seen, view), p => room.GetTile(p));
         }
 
         private string PounceClearanceFailure(Room room, PrimitiveStep step, IntVector2 from, IntVector2 to, int direction,
             HashSet<IntVector2> seen, Rect view)
         {
             var dx = new IntVector2(direction, 0);
+            if (step.launchMode == PolePounce.Mode)
+                return PounceBankFailure(room, from - dx, seen, view, "pounce_takeoff_runway");
             var runwayFailure = PounceBankFailure(room, from - dx, seen, view, "pounce_takeoff_runway") ??
                 PounceBankFailure(room, to + dx, seen, view, "pounce_landing_runway") ??
                 PounceBankFailure(room, to + dx + dx, seen, view, "pounce_landing_runway");
             if (runwayFailure != null) return runwayFailure;
+            var ramp = step.risingBank;
+            if (ramp != null && (step.pounceClearance == null || step.pounceClearance.Length == 0 ||
+                ramp.landing != to || ramp.direction != direction ||
+                !RampMatches(ramp, room, seen, view)))
+                return "pounce_ramp_changed";
             if (step.pounceClearance == null) return null;
             foreach (var tile in step.pounceClearance)
             {

@@ -8,6 +8,16 @@ namespace Slugchat
         private bool Picking { get { return composing && draft == "@" && recipientCount > 0; } }
 
         private static bool Present(int mask, int slot) { return (mask & (1 << slot)) != 0; }
+        internal static bool MultipleHumans(int mask) { return (mask & (mask - 1)) != 0; }
+        internal static bool HasAi(int seats, int humans) { return (seats & ~humans) != 0; }
+        internal bool ChatAvailable { get { return HasAi(occupied, humanMask); } }
+        internal Color SeatColor(int slot) { return colors[slot]; }
+
+        internal static float DraftOffset(int speaker, float labelWidth)
+        { return Pad + BodyIndent(speaker, labelWidth) + 8f; }
+
+        private string Identity()
+        { return Conversation.DisplayName(Speaker) + (MultipleHumans(humanMask) ? " [F2]" : ""); }
 
         private void Seats(RainWorldGame game, bool solo)
         {
@@ -142,7 +152,7 @@ namespace Slugchat
             }
             else if (lastCompositionFrame >= Time.frameCount - 1) return;
             else if (key == KeyCode.Tab) EndTyping();
-            else if (key == KeyCode.F2 && Speaker > 0) { SwitchSpeaker(); Seats(game, solo); }
+            else if (key == KeyCode.F2 && MultipleHumans(humanMask)) { SwitchSpeaker(); Seats(game, solo); }
             else if (key == KeyCode.UpArrow || key == KeyCode.DownArrow) Navigate(0, key == KeyCode.UpArrow ? 1 : -1);
             else if (quick && (key == KeyCode.LeftArrow || key == KeyCode.RightArrow))
                 Navigate(key == KeyCode.LeftArrow ? -1 : 1, 0);
@@ -166,7 +176,7 @@ namespace Slugchat
                     Input.imeCompositionMode = IMECompositionMode.On;
                 }
             }
-            if (occupied == 0 || (occupied & ~humanMask) == 0) { Hide(); return; }
+            if (!ChatAvailable) { Hide(); return; }
             if (composing && !string.IsNullOrEmpty(Input.compositionString)) lastCompositionFrame = Time.frameCount;
             ReadKeys(game, hub, evt, solo);
             var layer = hud.fContainers[hud.fContainers.Length - 1];
@@ -176,7 +186,8 @@ namespace Slugchat
             float bottom = AboveMeters(hud, Left + width);
             float height = Mathf.Max(22f, inputLabel.FontLineHeight + 3f);
             bool click = evt.type == EventType.MouseDown && evt.button == 0;
-            if (Typing && Speaker > 0 && click && GuiRect(Left, bottom, 90, InputHeight).Contains(evt.mousePosition))
+            if (Typing && MultipleHumans(humanMask) && click && GuiRect(Left, bottom,
+                DraftOffset(Speaker, Menu.Remix.MixedUI.LabelTest.GetWidth(Identity(), false)), InputHeight).Contains(evt.mousePosition))
             { SwitchSpeaker(); Seats(game, solo); evt.Use(); }
             DrawFrame(inputFrame, Typing, bottom, width, InputHeight);
             avatar.isVisible = Typing && Speaker > 0;
@@ -190,15 +201,18 @@ namespace Slugchat
             inputLabel.isVisible = composing;
             if (Typing)
             {
-                identity.text = Conversation.DisplayName(Speaker) + (Speaker == 0 ? "" : " [F2]") +
-                    (quick ? "     ◀  " + (target == 0 ? "公屏" : Conversation.DisplayName(target)) + "  ▶" : "");
-                identity.SetPosition(Left + Pad + (Speaker == 0 ? 0f : 20f), bottom + InputHeight - 5f);
-                if (quick && click && GuiRect(Left + 90, bottom, width - 90, InputHeight).Contains(evt.mousePosition))
+                string prefix = Identity();
+                float offset = DraftOffset(Speaker, Menu.Remix.MixedUI.LabelTest.GetWidth(prefix, false));
+                var field = GuiRect(Left + offset, bottom, width - offset - Pad, InputHeight);
+                identity.text = prefix + (quick ? "  ◀  " + Menu.Remix.MixedUI.LabelTest.TrimText(
+                    target == 0 ? "公屏" : Conversation.DisplayName(target), width - offset - 65, true, false) + "  ▶" : "");
+                identity.SetPosition(Left + Pad + BodyIndent(Speaker, 0), bottom + InputHeight / 2f);
+                if (quick && click && field.Contains(evt.mousePosition))
                 { Navigate(1, 0); evt.Use(); }
                 if (composing)
                 {
-                    int caret = ReadText(evt, GuiRect(Left + 90, bottom, width - 90, InputHeight));
-                    DrawDraft(bottom, width - 90, caret);
+                    int caret = ReadText(evt, field);
+                    DrawDraft(Left + offset, bottom, width - offset - Pad, caret);
                 }
                 bottom += InputHeight + 4f;
             }
@@ -208,9 +222,10 @@ namespace Slugchat
                 if (i >= count) { choices[i].Hide(); continue; }
                 int slot = quick ? 0 : recipients[i];
                 float y = bottom + (count - i) * height;
-                var line = new Line { slot = slot, name = (i == selected ? "> " : "  ") +
-                    (quick ? "F" + (5 + i) : "P" + slot), indent = 85f,
-                    text = quick ? Phrases[i] : Menu.Remix.MixedUI.LabelTest.TrimText(Conversation.DisplayName(slot), width - 110, true, false) };
+                string key = (quick ? "F" + (5 + i) : "P" + slot);
+                float indent = BodyIndent(slot, Menu.Remix.MixedUI.LabelTest.GetWidth("> " + key, false)) + 8f;
+                var line = new Line { slot = slot, name = (i == selected ? "> " : "  ") + key, indent = indent,
+                    text = quick ? Phrases[i] : Menu.Remix.MixedUI.LabelTest.TrimText(Conversation.DisplayName(slot), width - indent - 2 * Pad, true, false) };
                 choices[i].Show(line, colors[slot], y, width, height, 1f);
                 if (click && GuiRect(Left, y - height, width, height).Contains(evt.mousePosition))
                 { selected = i; Confirm(game, hub); evt.Use(); break; }

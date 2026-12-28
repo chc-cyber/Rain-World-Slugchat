@@ -130,7 +130,8 @@ namespace Slugchat
                     agreementText = agreementRoom = null;
                     agreementX = agreementY = null;
                 }
-                lastAgreement = new AgreementReceipt { revision = ++actionRevision, messageId = message.id,
+                long revision = BumpActionRevision();
+                lastAgreement = new AgreementReceipt { revision = revision, messageId = message.id,
                     tick = latest.tick, epoch = epoch, intent = decision, dangerGeneration = latest.dangerGeneration,
                     teammateSlot = message.speaker };
             });
@@ -196,10 +197,11 @@ namespace Slugchat
                 intentMessage = latest.intentMessage = agreementMessage = latest.agreementMessage = 0;
                 agreementText = latest.agreementText = agreementRoom = latest.agreementRoom = null;
                 agreementX = latest.agreementX = agreementY = latest.agreementY = null;
+                long revision = ++actionRevision;
+                latest.actionRevision = revision;
                 lastAgreement = latest.lastAgreement = new AgreementReceipt {
-                    revision = ++actionRevision, tick = latest.tick, epoch = epoch, intent = intent,
+                    revision = revision, tick = latest.tick, epoch = epoch, intent = intent,
                     dangerGeneration = latest.dangerGeneration, teammateSlot = target };
-                latest.actionRevision = actionRevision;
             });
             if (!accepted) return Error("mutual_follow");
             latest.followTargetSlot = FollowTargetSlot;

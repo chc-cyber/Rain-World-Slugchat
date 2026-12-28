@@ -130,11 +130,12 @@ namespace Slugchat
             state.solidRight = room.GetTile(tile.x + 1, tile.y).Solid;
             state.food = actor.FoodInStomach;
             ReadMotion(actor, state);
-            state.corridorStableSupport = state.bodyMode == "CorridorClimb" && NativeMovement.CorridorStableSupport(actor, state, room,
+            state.corridorAtRest = false;
+            state.corridorStableSupport = state.bodyMode == "CorridorClimb" && NativeMovement.ReadCorridorSupport(actor, state, room,
                 p => state.viewRoom == state.room && state.viewLeft.HasValue && state.viewRight.HasValue &&
                     state.viewBottom.HasValue && state.viewTop.HasValue &&
                     new Rect(state.viewLeft.Value, state.viewBottom.Value, state.viewRight.Value - state.viewLeft.Value,
-                        state.viewTop.Value - state.viewBottom.Value).Contains(room.MiddleOfTile(p)));
+                        state.viewTop.Value - state.viewBottom.Value).Contains(room.MiddleOfTile(p)), out state.corridorAtRest);
             return tile;
         }
 

@@ -4,7 +4,7 @@ using UnityEngine;
 
 namespace Slugchat
 {
-    [BepInPlugin("slugchat", "Slugchat", "0.4.9")]
+    [BepInPlugin("slugchat", "Slugchat", "0.4.10")]
     public sealed partial class Plugin : BaseUnityPlugin
     {
         private Bridge bridge;
@@ -98,6 +98,7 @@ namespace Slugchat
             On.Player.EatMeatUpdate += ObserveForageMeat;
             On.Creature.SuckedIntoShortCut += EnterPassage;
             On.Creature.SpitOutOfShortCut += LeavePassage;
+            On.ShortcutHandler.Update += RealizeCoopShortcutRooms;
             On.ShortcutHandler.SpitOutCreature += CreatureSpitOut;
             On.ShelterDoor.DoorClosed += DoorClosed;
             On.GateKarmaGlyph.DrawSprites += DrawGateGlyph;
@@ -108,6 +109,7 @@ namespace Slugchat
 
         private void OnDisable()
         {
+            ObservationFeed.Close();
             CloseChat();
             chatHud = null;
             if (bridge == null) return;
@@ -147,6 +149,7 @@ namespace Slugchat
             On.Menu.SlugcatSelectMenu.Update -= StoryMenuUpdate;
             On.Creature.SuckedIntoShortCut -= EnterPassage;
             On.Creature.SpitOutOfShortCut -= LeavePassage;
+            On.ShortcutHandler.Update -= RealizeCoopShortcutRooms;
             On.ShortcutHandler.SpitOutCreature -= CreatureSpitOut;
             On.ShelterDoor.DoorClosed -= DoorClosed;
             On.GateKarmaGlyph.DrawSprites -= DrawGateGlyph;
@@ -169,9 +172,12 @@ namespace Slugchat
         partial void ReadQaPrimingEvidence(Observation observation);
         partial void PublishQaFrame(Observation observation);
         partial void UpdateQaPlaytest(RainWorldGame game, Observation observation, Player first);
+        partial void DrawQaOverlay();
 
         private void Reset(bool preserveSoloContinue = false)
         {
+            var feed = ObservationFeed.Active;
+            if (feed != null) feed.PublishReset(tick, storySession, lastClosures);
             ResetQa();
             storySession++;
             statusGame = null;
@@ -493,6 +499,7 @@ namespace Slugchat
             }
 
             var first = game.processActive && mode != "menu" ? FindActorSlot(game, 1) : null;
+            EnsureCoopPlayerRoomsRealized(game, mode);
             int deadSeats = 0;
             int seats = mode == "story" ? StorySeats(game, out deadSeats) : 0;
             bool coopDeathReady = UpdateCoopGame(game, seats, deadSeats);
@@ -555,12 +562,15 @@ namespace Slugchat
                 using (new RoleScope(this, role))
                     UpdateRole(game, mode, changed, role == qaRole, slot == 1 && soloAvailable,
                         slot == 1 ? soloSave : null, slot == 1 ? soloSaveSlot : null, slot == 1 && isolatedSolo,
-                        slot == 1 && soloDeath);
+                        slot == 1 && soloDeath,
+                        mode == "story" && (deadSeats & CoopSettlementSeats.ForSlot(slot)) != 0);
             }
 #if SLUGCHAT_QA
             RecordQaCombatFrame(game, mode);
 #endif
             if (soloAvailable || !storySolo && first != null) control.SetSoloMenuSettlement(false);
+            var feed = ObservationFeed.Active;
+            if (feed != null) PublishObservation(feed, game, mode);
             using (new RoleScope(this, qaRole)) UpdateQaPlaytest(game, qaRole.snapshot, first);
             if (composing && (statusGame == null || statusGame.GamePaused)) CloseChat();
             RefreshChat();
@@ -614,8 +624,26 @@ namespace Slugchat
             for (int slot = 1; slot <= 4; slot++) roleSlots[slot].control.ReleaseSandboxSeat();
         }
 
+        internal static void FillDeadStoryRole(Observation obs, RainWorldGame game, bool soloAvailable, bool slotDead)
+        {
+            if (obs == null || game == null || soloAvailable || !slotDead || !game.IsStorySession) return;
+            var session = game.GetStorySession;
+            var deadSave = session == null ? null : session.saveState;
+            if (deadSave == null) return;
+            obs.status = "dead";
+            obs.habitat = new Habitat
+            {
+                campaign = deadSave.saveStateNumber == null ? null : deadSave.saveStateNumber.value,
+                saveSlot = !object.ReferenceEquals(game.rainWorld, null) && game.rainWorld.options != null ? game.rainWorld.options.saveSlot : 0,
+                seed = deadSave.seed,
+                cycle = deadSave.cycleNumber,
+                rainTicks = game.world != null && game.world.rainCycle != null ? game.world.rainCycle.TimeUntilRain : 0,
+                region = game.world != null && game.world.region != null ? game.world.region.name : null
+            };
+        }
+
         private void UpdateRole(RainWorldGame game, string mode, bool changed, bool qa, bool soloAvailable,
-            SaveState soloSave, int? soloSaveSlot, bool isolatedSolo, bool soloDeath)
+            SaveState soloSave, int? soloSaveSlot, bool isolatedSolo, bool soloDeath, bool slotDead)
         {
             var role = CurrentRole;
             bool nativePassage = role.lastActor != null && pendingPassages.ContainsKey(role.lastActor);
@@ -667,6 +695,7 @@ namespace Slugchat
             // A dead P1 may already be unrealized. A live, stunned P1 still
             // owns its body even when the HUD offers a manual restart.
             if (soloDeath) obs.status = "dead";
+            else if (obs.habitat == null) FillDeadStoryRole(obs, game, soloAvailable, slotDead);
             if (soloSave != null && !soloDeath && obs.carried && NativeRestraint(game, body))
             {
                 obs.restraintCycle = soloSave.cycleNumber;

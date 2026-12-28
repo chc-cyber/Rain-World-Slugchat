@@ -95,6 +95,13 @@ namespace Slugchat
             return null;
         }
 
+        internal string DestinationRoom(string room, int tileX, int tileY)
+        {
+            if (String.IsNullOrEmpty(room)) return null;
+            RouteFact fact;
+            return facts.TryGetValue(room + "/exit/" + tileX + "/" + tileY, out fact) ? fact.to : null;
+        }
+
         internal RouteFact[] Observe(Observation state)
         {
             Habitat h = state.habitat;

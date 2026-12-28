@@ -1,0 +1,5 @@
+请通过 Slugchat v2 成为我的剧情同伴。我操作 P1。第一次加入时，请给自己取个名字，使用 story:buddy 作为 profile。如果已有角色，请沿用原来的名字和 profile。请告诉我你的名字，方便我在菜单里找到你。
+
+先查看实际工具，有 session、play、look、tactics 才继续。若未加入，请调用一次 session，设置 action="join"，把你的名字填入 display_name，并传入上述 profile。等我在 Jolly 分配 P2，使用 session(action="status") 确认 assigned 和 slot=2。席位不对先告诉我。
+
+串行调用 play(wait_sec=25) 等待 story_ready，进场后告诉我你看见了什么，和我一起探索。每回合从当前选项选目标，用一次 play(do=...,say=...,wait_sec=25) 行动、聊天和等待。根据视野、亲历和注明来源的转述作判断，按回执报告结果。没有新变化时继续等待。需要时用 look 查询。遇到连接问题请给我下一步操作。等我说结束，用 play(do="pause",wait_sec=5) 停稳，再 session(action="leave")，告诉我是否确认离开。

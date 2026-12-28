@@ -189,50 +189,17 @@ namespace Slugchat
 
         private static string EquipmentCarryValue(PhysicalObject item, bool edible)
         {
-            if (edible) return "food";
-            var consumable = item as IPlayerEdible;
-            if (consumable != null && consumable.Edible) return "consumable";
-            if (item.GetType() == typeof(Rock)) return "expendable";
-            if (item is Spear || item.GetType() == typeof(FlareBomb)) return "defense";
-            if (item.GetType() == typeof(Lantern)) return "utility";
-            if (item.GetType() == typeof(DataPearl)) return "treasure";
-            return "protected";
+            return ItemCatalog.CarryValue(item, edible);
         }
 
         private static bool OpportunityEquipment(PhysicalObject item)
         {
-            switch (EquipmentCarryValue(item, false))
-            {
-                case "expendable":
-                    return item is Weapon && ((Weapon)item).mode == Weapon.Mode.Free;
-                case "defense":
-                    return item is Weapon && ((Weapon)item).mode == Weapon.Mode.Free &&
-                        (!(item is FlareBomb) || ((FlareBomb)item).burning <= 0f);
-                case "utility":
-                    return item is Lantern && ((Lantern)item).stick == null;
-                case "treasure":
-                    return true;
-                default:
-                    return false;
-            }
+            return ItemCatalog.OpportunityEquipment(item);
         }
 
         private static bool CanPlaceEquipment(Player actor, PhysicalObject item, string carryValue)
         {
-            if (actor.room == null || item.room != actor.room || item.slatedForDeletetion || item.grabbedBy.Count != 1)
-                return false;
-            if (carryValue == "expendable" || carryValue == "treasure") return true;
-            if (carryValue == "defense")
-            {
-                bool plainWeapon = item.GetType() == typeof(Spear) ||
-                    item.GetType() == typeof(FlareBomb) && ((FlareBomb)item).burning <= 0f;
-                var grasp = item.grabbedBy[0];
-                return plainWeapon && ((Weapon)item).mode == Weapon.Mode.Carried &&
-                    grasp != null && grasp.grabber == actor && NativeCapture.Holds(grasp, item);
-            }
-            var lantern = item as Lantern;
-            return carryValue == "utility" && lantern != null && lantern.stick == null &&
-                actor.room.Darkness(actor.mainBodyChunk.pos) <= .2f;
+            return ItemCatalog.CanPlaceEquipment(actor, item, carryValue);
         }
 
         private void PlaceEquipmentItem(Player actor, bool eu, Observation frame, Control route, ActorInputReceipt final)
@@ -290,6 +257,17 @@ namespace Slugchat
                 if (weaponHand < 0) return;
                 if (weaponHand != hand) actor.SwitchGrasps(hand, weaponHand);
                 item = ItemInHand(actor, hand);
+            }
+            if (input != null && input.nativeCombatActionId != 0 && input.nativeCombatTick == tick + 1)
+            {
+                if (!WeaponReady(actor, actor.room)) return;
+                if (input.nativeCombatHand.HasValue && input.nativeCombatHand.Value != hand)
+                {
+                    var desired = ItemInHand(actor, input.nativeCombatHand.Value);
+                    if (desired == null || ItemCatalog.LookupWeapon(desired) == null || !CanThrowItem(actor, desired)) return;
+                    actor.SwitchGrasps(hand, input.nativeCombatHand.Value);
+                    item = ItemInHand(actor, hand);
+                }
             }
 #if SLUGCHAT_QA
             if (!HuntAllowsThrow(actor, item, hand, route, input)) return;
@@ -354,6 +332,8 @@ namespace Slugchat
                 {
                     inFlight[weapon] = receipt;
                     itemThrowers[weapon] = actor;
+                    if (final != null && final.source == "combat" && action != 0 && route != null)
+                        route.RecordCombatThrow(action, weapon, receipt, tick + 1);
                     if (final != null && final.source == "action_script" &&
 #if SLUGCHAT_QA
                         !receipt.qaPrime &&
@@ -534,6 +514,13 @@ namespace Slugchat
             ActionScriptFlight script;
             if (actionScriptFlights.TryGetValue(weapon, out script) && ReferenceEquals(script.launch, launch))
                 script.control.RecordActionScriptHit(launch, result);
+            Player shooter;
+            if (itemThrowers.TryGetValue(weapon, out shooter))
+            {
+                Control hitRoute;
+                ItemActor(shooter, out hitRoute, requireReady: false);
+                if (hitRoute != null) hitRoute.RecordCombatHit(launch, result);
+            }
             return result;
         }
 

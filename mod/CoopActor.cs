@@ -41,6 +41,7 @@ namespace Slugchat
             internal readonly EscapeRun escape = new EscapeRun();
             internal readonly FollowTrack follow = new FollowTrack();
             internal readonly ThreatMemory threats = new ThreatMemory();
+            internal readonly RecentRoomHazards roomHazards = new RecentRoomHazards();
             internal readonly Dictionary<IntVector2, bool> threatSupport = new Dictionary<IntVector2, bool>();
             internal Player actor, lastActor, partner, combatActor;
             internal Room room, travelRoom, combatRoom;
@@ -192,6 +193,80 @@ namespace Slugchat
             return role != null && player == role.actor && role.room != null && player.room == role.room &&
                 role.snapshot != null && role.snapshot.status == "ready" && player.controller == null &&
                 !player.inShortcut && player.Consious && !player.dead && !role.room.game.GamePaused;
+        }
+
+        private static readonly System.Reflection.MethodInfo RealizeAndTrackRoomMethod =
+            typeof(RoomRealizer).GetMethod("RealizeAndTrackRoom",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic |
+                System.Reflection.BindingFlags.Public);
+        private static readonly System.Reflection.FieldInfo ShortcutHandlerGame =
+            typeof(ShortcutHandler).GetField("game",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic |
+                System.Reflection.BindingFlags.Public);
+
+        internal static void RealizeCoopRoom(RainWorldGame game, AbstractRoom room)
+        {
+            if (game == null || game.world == null || room == null || room.offScreenDen || room.realizedRoom != null)
+                return;
+            if (game.roomRealizer != null)
+            {
+                if (RealizeAndTrackRoomMethod != null)
+                    RealizeAndTrackRoomMethod.Invoke(game.roomRealizer, new object[] { room, true });
+                else
+                    game.roomRealizer.ForceRealizeRoom(room);
+            }
+            if (room.realizedRoom == null) game.world.ActivateRoom(room);
+        }
+
+        private static bool IsNpcSlugcat(Player player)
+        {
+            if (player == null) return false;
+            if (player.abstractCreature != null)
+            {
+                if (player.abstractCreature.state is MoreSlugcats.PlayerNPCState) return true;
+                if (player.abstractCreature.creatureTemplate != null && player.isNPC) return true;
+            }
+            return false;
+        }
+
+        internal static bool ShouldRealizeCoopVessel(bool coopAvailable, bool isStorySession, Creature creature,
+            AbstractRoom destination)
+        {
+            var player = creature as Player;
+            return coopAvailable && isStorySession && player != null && !IsNpcSlugcat(player) && !player.dead &&
+                destination != null && !destination.offScreenDen && destination.realizedRoom == null;
+        }
+
+        internal static void EnsureCoopShortcutRoomsRealized(ShortcutHandler handler)
+        {
+            var game = handler == null || ShortcutHandlerGame == null ? null : ShortcutHandlerGame.GetValue(handler) as RainWorldGame;
+            if (game == null || game.world == null || handler.betweenRoomsWaitingLobby == null ||
+                !ModManager.CoopAvailable || !game.IsStorySession)
+                return;
+            foreach (var vessel in handler.betweenRoomsWaitingLobby)
+                if (vessel != null && ShouldRealizeCoopVessel(true, true, vessel.creature, vessel.room))
+                    RealizeCoopRoom(game, vessel.room);
+        }
+
+        private void RealizeCoopShortcutRooms(On.ShortcutHandler.orig_Update orig, ShortcutHandler handler)
+        {
+            EnsureCoopShortcutRoomsRealized(handler);
+            orig(handler);
+        }
+
+        internal static void EnsureCoopPlayerRoomsRealized(RainWorldGame game, string mode)
+        {
+            if (game == null || !game.processActive || game.GamePaused || mode != "story" ||
+                !ModManager.CoopAvailable || !game.IsStorySession || game.world == null || game.Players == null)
+                return;
+            foreach (var entity in game.Players)
+            {
+                if (entity == null || entity.realizedCreature != null || entity.InDen || entity.Room == null ||
+                    entity.Room.offScreenDen || entity.Room.realizedRoom != null) continue;
+                var state = entity.state as PlayerState;
+                if (state == null || state is MoreSlugcats.PlayerNPCState || state.dead || state.permaDead) continue;
+                RealizeCoopRoom(game, entity.Room);
+            }
         }
 
         private void ResetRoleBody(RoleSlot role)

@@ -376,6 +376,7 @@ namespace Slugchat
                 items.Add(new HeldItem { itemId = id, itemType = item.abstractPhysicalObject.type.value,
                     creatureType = creature == null ? null : creature.Template.type.value,
                     hand = hand, throwable = throwable, carryValue = carryValue,
+                    combatRole = ItemCatalog.CombatRole(item),
                     placementAllowed = CanPlaceEquipment(actor, item, carryValue) });
                 if (throwable && !obs.nextThrowHand.HasValue) obs.nextThrowHand = hand;
                 if (edible) held.Add(id);
@@ -517,6 +518,7 @@ namespace Slugchat
             bool surveyed = habitat == null || obs.status == "ready" && snapshot != null && snapshot.status == "transition";
             if (surveyed || SurveyTick && obs.status != "ready") habitat = Survey(game, body, leader, known, obs, false);
             obs.habitat = habitat;
+            CurrentRole.roomHazards.SyncScope(obs);
             if (obs.status != "ready")
             {
                 escapeRun.Update(obs, null, control.DefendsAgainstDanger, false, false);
@@ -544,6 +546,7 @@ namespace Slugchat
                 PlanLandmarks(next, new List<Landmark>(next.visible), body, known, obs);
                 obs.habitat = habitat = next;
             }
+            if (UpdateActiveCombat(obs)) return;
 #if SLUGCHAT_QA
             var huntOrder = control.CurrentHunt;
             bool nativeDefenseFirst = huntOrder != null && !UsesFixedHuntMotion(huntOrder, obs, body, room, control) &&
@@ -613,7 +616,7 @@ namespace Slugchat
                 h.region = room.world.region == null ? null : room.world.region.name;
             }
             var landmarks = new List<Landmark>();
-            var entities = actorView.IsWholeRoom ? new List<RoomEntity>() : null;
+            var entities = new List<RoomEntity>();
             var playerMouths = new HashSet<IntVector2>(TileComparer.Instance);
             var otherMouths = new HashSet<IntVector2>(TileComparer.Instance);
             if (room.regionGate != null)
@@ -650,21 +653,22 @@ namespace Slugchat
                 foreach (var item in layer)
                 {
                     var spear = item as Spear;
-                    if (spear != null && (spear.mode == Weapon.Mode.StuckInWall || spear.hasHorizontalBeamState))
                     if (item.firstChunk == null || item.room != room || item.slatedForDeletetion) continue;
                     var creature = item as Creature;
                     var oracle = item as Oracle;
                     bool loose = item.grabbedBy.Count == 0;
                     var weapon = item as Weapon;
-                    if (entities != null && (creature == null || !creature.inShortcut))
+                    if ((creature == null || !creature.inShortcut) && Visible(room, item.firstChunk.pos))
                     {
                         var chunk = item.firstChunk;
+                        bool? hostile = creature == null ? (bool?)null : ThreatRelationResolver.IsHostile(creature, body);
                         entities.Add(new RoomEntity { id = ItemId(item),
                             type = item.abstractPhysicalObject == null ? item.GetType().Name : item.abstractPhysicalObject.type.value,
                             creature = creature == null ? null : creature.Template.type.value,
                             weaponMode = weapon == null ? null : weapon.mode.value,
                             x = chunk.pos.x, y = chunk.pos.y, vx = chunk.vel.x, vy = chunk.vel.y, held = !loose,
-                            alive = creature == null ? (bool?)null : !creature.dead });
+                            alive = creature == null ? (bool?)null : !creature.dead,
+                            predator = hostile, hostile = hostile });
                     }
                     if (item == body || item == leader) continue;
                     bool food = loose && IsForageFood(body, item);
@@ -701,8 +705,13 @@ namespace Slugchat
                     if (kind == "food" || kind == "story:moon_neuron" || utility || foragePrey)
                     {
                         mark.itemId = ItemId(item);
+                        if ((kind == "food" || kind == "item") && item.firstChunk != null) mark.pickupRadius = item.firstChunk.rad;
                         mark.itemType = item.abstractPhysicalObject == null ? null : item.abstractPhysicalObject.type.value;
-                        if (kind == "item") mark.equipmentPickable = equipment;
+                        if (kind == "item")
+                        {
+                            mark.equipmentPickable = equipment;
+                            mark.combatRole = ItemCatalog.CombatRole(item);
+                        }
                         if (kind == "food" && creature != null) mark.foodCreatureType = creature.Template.type.value;
                         if (weapon != null) mark.weaponMode = weapon.mode.value;
                         var fruit = item as DangleFruit;
@@ -759,6 +768,11 @@ namespace Slugchat
                 tick = tick, storySession = storySession, x = body.mainBodyChunk.pos.x, y = body.mainBodyChunk.pos.y,
                 footX = body.bodyChunks[1].pos.x, footY = body.bodyChunks[1].pos.y,
                 vx = body.mainBodyChunk.vel.x, vy = body.mainBodyChunk.vel.y,
+                footVx = body.bodyChunks[1].vel.x, footVy = body.bodyChunks[1].vel.y,
+                standing = body.standing, facing = body.flipDirection,
+                jumpStun = body.jumpStun, canJump = body.canJump,
+                submersion = body.Submersion, heldItems = observation.heldItems,
+                corridorStableSupport = observation.corridorStableSupport,
                 bodyMode = body.bodyMode.ToString(), animation = body.animation.ToString(),
                 physics = PhysicsProfile.Capture(body), habitat = h,
                 dangerGeneration = observation.dangerGeneration, danger = observation.danger,

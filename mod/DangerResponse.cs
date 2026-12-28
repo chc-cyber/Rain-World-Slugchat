@@ -83,8 +83,11 @@ namespace Slugchat
 
         private bool UpdateThreatScan(Observation s)
         {
+            CurrentRole.roomHazards.SyncScope(s);
             recentDanger = s.danger = s.incidentObservedDanger = LookForDanger(s);
             s.incidentDangerSampled = true;
+            if (recentDanger != null && recentDanger.visible)
+                CurrentRole.roomHazards.Record(s.room, tick, DangerLevels.Rank(recentDanger));
             bool hypothesesChanged;
             s.threatMemory = ThreatMemoryObservation.WithEmergences(memoryOfThreats.Review(s.room, tick,
                 HasObservedThreatSupport, CanReviewThreatHypothesis, out hypothesesChanged), s);

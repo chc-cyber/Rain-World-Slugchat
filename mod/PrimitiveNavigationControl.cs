@@ -59,6 +59,7 @@ namespace Slugchat
     }
     public sealed partial class Landmark
     {
+        internal float? pickupRadius;
         internal Landmark ForPlanning() { return (Landmark)MemberwiseClone(); }
 
         internal Landmark WithNavigationPosition(Room room, UnityEngine.Vector2 position)
@@ -145,6 +146,7 @@ namespace Slugchat
             if (previousNavigation != null && previousNavigation.status != "running") renewal = false;
             if (!renewal)
             {
+                if (activeCombat.Running) ExitCombat("interrupted", "cancelled", latest.tick);
                 primitiveExecutor.Interrupt("navigation_replaced", latest.tick);
                 if (movement != null) movement.Interrupt("navigation_replaced");
                 movement = null;
@@ -252,8 +254,11 @@ namespace Slugchat
             bool ingress = primitiveExecutor.CommittedPipeIngress;
             bool clearing = !primitiveExecutor.ContinuingPipe && frame.navigation == "clear_arrival_exit" &&
                 frame.ownTunnelArrival != null && frame.ownTunnelArrival.action == primitiveExecutor.Id;
-            bool moving = frame.navigation == "following" && frame.nativeNavigation != null &&
-                frame.nativeNavigation.kind == "point" && primitiveExecutor.CommittedFlight;
+            bool airborneFollow = !String.IsNullOrEmpty(frame.bodyMode) && ActorAirborne(frame) &&
+                frame.navigation == "following" && primitiveExecutor.Running && primitiveExecutor.Source == "follow";
+            bool moving = (frame.navigation == "following" && frame.nativeNavigation != null &&
+                frame.nativeNavigation.kind == "point" && primitiveExecutor.CommittedFlight) ||
+                airborneFollow;
             if (!ingress && !clearing && !moving) return;
             var current = primitiveExecutor.Read();
             if (!primitiveExecutor.Matches(frame, current.target)) return;
@@ -261,7 +266,7 @@ namespace Slugchat
             if (moving && current.target.kind != "point") return;
             if (!PrimitiveExecutor.SameTarget(frame.nativeNavigation, current.target))
                 SetNativeNavigation(frame, current.target, "follow");
-            if (ingress) frame.navigation = frame.behavior = behavior = "following";
+            if (ingress || airborneFollow) frame.navigation = frame.behavior = behavior = "following";
         }
 
         private void PublishPrimitiveNavigation(Observation frame)

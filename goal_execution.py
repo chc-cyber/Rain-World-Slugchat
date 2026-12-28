@@ -415,8 +415,9 @@ async def _execute_model_goal(game, selection, memory, deadline, *, agent, trace
             if retry_owner is not None and deadline - monotonic() < 4:
                 return outcome("blocked", "navigation_recovery_time_budget")
             recovery_target = goal_food if kind == "food" else leg_key
-            if agent.return_budget(state, kind, recovery_target,
-                    home_target=target if kind == "shelter" else selection.get("returnShelter")).urgent:
+            if (not selection.get("ignoreRainCritical")
+                    and agent.return_budget(state, kind, recovery_target,
+                        home_target=target if kind == "shelter" else selection.get("returnShelter")).urgent):
                 if waypoint and route.native_owner(state):
                     await release_motion(game)
                 return outcome("interrupted", "rain_critical")
@@ -531,7 +532,7 @@ async def _execute_model_goal(game, selection, memory, deadline, *, agent, trace
             budget = agent.return_budget(state, kind, leg_key, witnessed=selection.get("witnessedReturn", False),
                     home_target=target if kind == "shelter" else selection.get("returnShelter"),
                     planned_legs=legs[leg_index:] or None)
-            if budget.urgent:
+            if not selection.get("ignoreRainCritical") and budget.urgent:
                 await stop_frontier()
                 return outcome("interrupted", "rain_critical")
             if resume_portal:
@@ -722,7 +723,7 @@ async def _execute_model_goal(game, selection, memory, deadline, *, agent, trace
                         continue
                     plan_name, inputs = move
         else:
-            if kind in ("exit", "tunnel", "known_route"):
+            if kind in ("exit", "tunnel", "known_route") and not selection.get("ignoreRainCritical"):
                 budget = agent.return_budget(state, kind, leg_key, witnessed=selection.get("witnessedReturn", False),
                     home_target=selection.get("returnShelter"), planned_legs=legs[leg_index:] or None)
                 if budget.urgent:

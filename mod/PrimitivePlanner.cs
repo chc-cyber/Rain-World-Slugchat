@@ -29,8 +29,8 @@ namespace Slugchat
             internal DefensePlanContext latestDefense;
             private readonly NavigationEdge[] avoidEdges;
             private readonly float stability;
-            private readonly HashSet<IntVector2> seen;
-            private Rect view;
+            internal readonly HashSet<IntVector2> seen;
+            internal Rect view;
             internal bool RoomInView { get { return view.Contains(room.MiddleOfTile(0, 0)) &&
                 view.Contains(room.MiddleOfTile(room.TileWidth - 1, room.TileHeight - 1)); } }
             internal readonly Dictionary<PrimitiveNode, float> costs = new Dictionary<PrimitiveNode, float>();
@@ -58,7 +58,7 @@ namespace Slugchat
             private PrimitiveNode? pending;
             private float pendingCost;
             private int expansionCount;
-            private readonly HashSet<IntVector2> settledTiles = new HashSet<IntVector2>(TileComparer.Instance);
+            internal readonly HashSet<IntVector2> settledTiles = new HashSet<IntVector2>(TileComparer.Instance);
             private readonly HashSet<IntVector2> reserved = new HashSet<IntVector2>(TileComparer.Instance);
             // Scores belong to this search's threat snapshot, never to the physical graph.
             private readonly Dictionary<IntVector2, float> threatCosts = new Dictionary<IntVector2, float>(TileComparer.Instance);
@@ -221,6 +221,40 @@ namespace Slugchat
                     if (!grid.Open(at)) break;
                 }
                 return 0;
+            }
+
+            // A known exit can be behind an observed wall. Reuse only
+            // settled paths in the existing tree; never expand into fog.
+            internal bool ExitWaypoint(IntVector2 wanted, List<IntVector2> reached, out PrimitiveNode best)
+            {
+                best = start;
+                float score = float.PositiveInfinity;
+                foreach (var node in visited)
+                {
+                    if (node.tile == start.tile || node.support == "pipe" || Reserved(node.tile)) continue;
+                    int gap = 4;
+                    foreach (var delta in outward)
+                    {
+                        int d = UnknownDistance(node.tile,delta);
+                        if (d > 0 && d < gap) gap = d;
+                    }
+                    if (gap == 4 || Tried(reached,node.tile)) continue;
+                    // Prefer a true boundary, then price travel, threat and
+                    // remaining distance. A detour may increase that distance.
+                    float value = costs[node] + 4f * Distance(node.tile,wanted) + 32f * (gap-1);
+                    if (value >= score) continue;
+                    score = value;
+                    best = node;
+                }
+                return !best.Equals(start);
+            }
+
+            internal static bool Tried(List<IntVector2> reached, IntVector2 tile)
+            {
+                if (reached != null)
+                    foreach (var prior in reached)
+                        if (Distance(tile,prior) <= 3) return true;
+                return false;
             }
 
             internal RoomFrontier[] Frontiers()
@@ -402,8 +436,15 @@ namespace Slugchat
                     if (!UsableEdge(node, edge)) continue;
                     float risk = EdgeThreatCost(state, grid, node.tile, edge, defense, threatCosts);
                     float next = cost + edge.step.cost + risk + (extraCost == null ? 0 : Math.Max(0, extraCost(edge.to.tile)));
-                    if (edge.step.kind == "JumpTo" || edge.step.kind == "DropFromBeam" || edge.step.kind == "PounceTo")
+                    if (edge.step.flightTicks != 0 && PrimitiveRegistry.Contract(edge.step.kind).RequiresLaunch)
                         next += .25f * stability * edge.step.flightTicks;
+                    // A standing jump at a low tunnel elbow pins the trailing
+                    // chunk under the roof. Prefer the continuous crawl, without
+                    // making edge eligibility depend on the incoming path.
+                    if (edge.step.kind == "JumpTo" && node.support == "floor" &&
+                        edge.to.support == "corridor" && edge.to.tile.x == node.tile.x &&
+                        edge.to.tile.y > node.tile.y && grid.Corridor(node.tile) &&
+                        grid.Corridor(node.tile + new IntVector2(0,1))) next += 20f;
                     if (Avoided(node, edge.step)) next += 200f;
                     float old;
                     if (costs.TryGetValue(edge.to, out old) && old <= next)
@@ -434,7 +475,22 @@ namespace Slugchat
 
             private bool UsableEdge(PrimitiveNode node, PrimitiveEdge edge, bool live = false)
             {
-                if (edge.step.launchMode == "platform_drop" && (defense != null || !allowPipes)) return false;
+                // Free-flight avoidance cannot certify a path that depends on
+                // a ledge, slope, intermediate grip or uninterrupted momentum.
+                if (defense != null || latestDefense != null || !allowPipes)
+                {
+                    if (edge.step.risingBank != null || edge.step.poleAperture) return false;
+                    switch (edge.step.launchMode)
+                    {
+                        case ShaftTurn.Mode: case RunningDescent.Mode: case "short_drop":
+                        case "wall_return": case "passage_drop": case "bar_lip":
+                        case "platform_drop": case "edge_drop": case "bar_shelf":
+                        case PoleCorner.Mode: case "hanging_span": case PoleRelay.Mode:
+                        case PolePounce.Mode: case "lip_pounce": case "pole_span":
+                        case "running_grip": case "running_ledge": case "running_floor": case "running_beam": case "bar_rise": case "beam_tip": case "raised_mouth":
+                            return false;
+                    }
+                }
                 if (grid.ConfinedBeamLanding(edge.to)) return false;
                 if (sourceMouth.HasValue && node.tile == sourceMouth.Value && edge.to.tile != sourceApproach.Value &&
                     !(edge.step.kind == "DropFromBeam" && edge.step.inward != null && edge.step.inward[0] == sourceOutward.x &&
@@ -451,9 +507,9 @@ namespace Slugchat
                     (policy == null || policy.AllowEdge(node.tile, edge.to.tile)) && !Excluded(edge.step) && FirstStepAllowed(node, edge);
             }
 
-            private bool Excluded(PrimitiveStep step)
+            internal bool Excluded(PrimitiveStep step)
             {
-                if (avoidEdges != null && step.kind == "JumpTo")
+                if (avoidEdges != null && (step.kind == "JumpTo" || step.kind == "PounceTo"))
                     foreach (var edge in avoidEdges)
                         if (edge.excluded && edge.Matches(step.kind, step.takeoffTile, step.landingTile)) return true;
                 return false;
@@ -507,7 +563,7 @@ namespace Slugchat
 
         internal static PrimitivePlan ActivePlan(ref Session previous, Observation state, Room room, HashSet<IntVector2> seen,
             Rect view, NavigationTarget target, bool egress, NavigationEdge[] avoid,
-            bool retreat = false, DefensePlanContext defense = null)
+            bool retreat = false, DefensePlanContext defense = null, List<IntVector2> reached = null)
         {
             var clock = NavigationBudget.Current;
             FrameProfile.Count(state.slot, Metric.ActivePrepare);
@@ -523,7 +579,7 @@ namespace Slugchat
             if (clock != null) clock.Finish();
             try
             {
-                var plan = egress ? Egress(job, state, room) : PlanUsing(job, target, retreat, null);
+                var plan = egress ? Egress(job, state, room) : PlanUsing(job, target, retreat, null, reached);
                 previous = job.paused ? job : null;
                 return plan;
             }
@@ -537,7 +593,7 @@ namespace Slugchat
                 target == null ? null : target.avoidEdges, defense, target == null ? .5f : target.stability), target, true, null);
         }
 
-        private static PrimitivePlan PlanUsing(Session session, NavigationTarget target, bool retreat, Func<IntVector2, bool> goalRegion)
+        private static PrimitivePlan PlanUsing(Session session, NavigationTarget target, bool retreat, Func<IntVector2, bool> goalRegion, List<IntVector2> reached = null)
         {
             var state = session.latest;
             var physics = session.physics;
@@ -553,6 +609,11 @@ namespace Slugchat
             Landmark mark = null;
             bool portal = target.kind == "portal" || target.kind == "exit" || target.kind == "tunnel";
             bool hiddenTarget = false;
+            List<IntVector2> pickupStances = null;
+            bool isItemGoal = false;
+            Vector2 itemPoint = Vector2.zero;
+            float itemGraspRange = NavigationEntities.NativeGraspRange;
+            bool itemAnyReserved = false;
             if (!retreat && target.kind != "retreat")
             {
                 if (state.habitat != null && state.habitat.visible != null)
@@ -568,9 +629,7 @@ namespace Slugchat
                 if (mark != null)
                 {
                     wanted = new IntVector2(mark.tileX, mark.tileY);
-                    if (mark.foodApproach != null && mark.foodApproach.at != null)
-                        wanted = new IntVector2(mark.foodApproach.at[0], mark.foodApproach.at[1]);
-                    else if (!portal && mark.x.HasValue && mark.y.HasValue)
+                    if (!portal && mark.x.HasValue && mark.y.HasValue)
                         wanted = room.GetTilePosition(new Vector2(mark.x.Value, mark.y.Value));
                 }
 
@@ -594,10 +653,51 @@ namespace Slugchat
                         wanted = approach;
                 }
 
-                if (!portal && mark != null && (mark.itemId != null || target.kind == "food" || target.kind == "item") && grid.At(wanted).Count == 0)
+                if (!portal && mark != null && !hiddenTarget && (mark.itemId != null || target.kind == "food" || target.kind == "item"))
                 {
-                    // The pickup endpoint is a supported stance within native grasp range, not an airborne food tile.
-                    wanted = grid.entities.PickupStance(grid, wanted);
+                    isItemGoal = true;
+                    itemPoint = mark.x.HasValue && mark.y.HasValue ? new Vector2(mark.x.Value, mark.y.Value) : room.MiddleOfTile(wanted);
+                    itemGraspRange = NavigationEntities.GraspRange(mark);
+                    if (target.kind == "food" && start.support == "beam" &&
+                        (state.animation == "ClimbOnBeam" || state.animation == "BeamTip") &&
+                        !session.Reserved(start.tile) && grid.Open(room.GetTilePosition(RouteHazards.Head(state))) &&
+                        grid.Open(room.GetTilePosition(RouteHazards.Foot(state))) &&
+                        Vector2.Distance(RouteHazards.Head(state), itemPoint) < NavigationEntities.LiveRange(mark) &&
+                        grid.VisualContact(RouteHazards.Head(state), itemPoint))
+                        return Empty(physics, "complete", null);
+                    pickupStances = new List<IntVector2>();
+                    bool tip;
+                    // Prefer the item's own supported tile first (preserving exact parity with
+                    // existing item/floor navigation), then accept direct-pickup foodApproach hints
+                    // and any other supported stance whose head point is inside the native grasp envelope.
+                    foreach (var node in grid.At(wanted))
+                    {
+                        if (NavigationEntities.StaticGraspable(grid, node, itemPoint, itemGraspRange, out tip))
+                        {
+                            if (session.Reserved(wanted)) itemAnyReserved = true;
+                            else if (!pickupStances.Contains(wanted)) pickupStances.Add(wanted);
+                            break;
+                        }
+                    }
+                    if (mark.foodApproach != null && mark.foodApproach.finish == "pickup" && mark.foodApproach.at != null && mark.foodApproach.at.Length == 2)
+                    {
+                        var hintTile = new IntVector2(mark.foodApproach.at[0], mark.foodApproach.at[1]);
+                        if (!pickupStances.Contains(hintTile))
+                            foreach (var node in grid.At(hintTile))
+                                if (NavigationEntities.StaticGraspable(grid, node, itemPoint, itemGraspRange, out tip))
+                                {
+                                    if (session.Reserved(hintTile)) itemAnyReserved = true;
+                                    else pickupStances.Add(hintTile);
+                                    break;
+                                }
+                    }
+                    foreach (var stance in grid.entities.PickupStances(grid, itemPoint, itemGraspRange))
+                    {
+                        if (pickupStances.Contains(stance)) continue;
+                        if (session.Reserved(stance)) { itemAnyReserved = true; continue; }
+                        pickupStances.Add(stance);
+                    }
+                    if (pickupStances.Count > 0) wanted = pickupStances[0];
                 }
             }
 
@@ -605,29 +705,116 @@ namespace Slugchat
             session.checkRetreatFirstStep = escaping && session.defense != null;
             if (escaping || goalRegion != null)
                 session.prune = false;
-            if (!escaping && !portal && (target.kind == "food" || target.kind == "item") && session.Reserved(wanted))
+            if (!escaping && !portal && !isItemGoal && (target.kind == "food" || target.kind == "item") && session.Reserved(wanted))
                 return Empty(physics, "unresolved", "room_exit_reserved");
             session.Search(wanted, goalRegion, escaping);
             if (session.paused) return Empty(physics, "waiting", "waiting_for_planner");
+            if (!escaping && pickupStances != null && pickupStances.Count > 1 && !session.settledTiles.Contains(wanted))
+            {
+                for (int i = 1; i < pickupStances.Count; i++)
+                {
+                    if (session.settledTiles.Contains(pickupStances[i])) continue;
+                    session.Search(pickupStances[i], null, false);
+                    if (session.paused) return Empty(physics, "waiting", "waiting_for_planner");
+                }
+            }
             if (escaping)
                 return RetreatPlan(session);
+            if (isItemGoal && !hiddenTarget)
+            {
+                PrimitiveNode foodBest;
+                PrimitiveStep foodStep;
+                float foodTotal;
+                if (FindBestFoodRoute(session, mark, wanted, itemPoint, itemGraspRange, pickupStances,
+                    out foodBest, out foodStep, out foodTotal))
+                {
+                    if (session.NeedsFreshSearch(foodBest)) return Empty(physics, "waiting", "waiting_for_planner");
+                    var foodSteps = session.StepsTo(foodBest);
+                    if (foodStep != null) foodSteps.Add(foodStep);
+                    if (foodSteps.Count == 0 && !SettledAt(state, grid, foodBest))
+                        return Empty(physics, "waiting", "waiting_for_support");
+                    return new PrimitivePlan
+                    {
+                        status = "complete",
+                        reason = null,
+                        physics = physics,
+                        steps = foodSteps.ToArray(),
+                        cost = foodTotal
+                    };
+                }
+                if (session.updates >= 4096) return Empty(physics, "unresolved", "search_budget");
+                if (itemAnyReserved) return Empty(physics, "unresolved", "room_exit_reserved");
+                var outOfReach = Empty(physics, "unresolved", "no_path_in_current_graph");
+                outOfReach.failureDetail = "food_out_of_grasp_envelope";
+                return outOfReach;
+            }
             var costs = session.costs;
             PrimitiveNode best = start;
             float bestDistance = Distance(start.tile, wanted);
-            bool complete = !hiddenTarget && (goalRegion == null ? start.tile == wanted : goalRegion(start.tile));
-            foreach (var node in session.visited)
+            bool complete = false;
+            if (!hiddenTarget && pickupStances != null && pickupStances.Count > 0)
             {
-                if (!hiddenTarget && (goalRegion == null ? node.tile == wanted : goalRegion(node.tile)))
+                if (start.tile == wanted)
                 {
-                    best = node;
+                    best = start;
                     complete = true;
-                    break;
                 }
-
-                if (Distance(node.tile, wanted) < bestDistance)
+                else
                 {
-                    best = node;
-                    bestDistance = Distance(node.tile, wanted);
+                    foreach (var node in session.visited)
+                    {
+                        if (node.tile == wanted)
+                        {
+                            best = node;
+                            complete = true;
+                            break;
+                        }
+                        if (Distance(node.tile, wanted) < bestDistance)
+                        {
+                            best = node;
+                            bestDistance = Distance(node.tile, wanted);
+                        }
+                    }
+                    if (!complete && pickupStances.Count > 1)
+                    {
+                        float bestCost = float.PositiveInfinity;
+                        if (pickupStances.Contains(start.tile))
+                        {
+                            best = start;
+                            bestCost = 0f;
+                            complete = true;
+                        }
+                        foreach (var node in session.visited)
+                        {
+                            if (!pickupStances.Contains(node.tile)) continue;
+                            float nodeCost = costs[node];
+                            if (!complete || nodeCost < bestCost)
+                            {
+                                best = node;
+                                bestCost = nodeCost;
+                                complete = true;
+                            }
+                        }
+                    }
+                }
+            }
+            else
+            {
+                complete = !hiddenTarget && (goalRegion == null ? start.tile == wanted : goalRegion(start.tile));
+                foreach (var node in session.visited)
+                {
+                    if (!hiddenTarget && (goalRegion == null ? node.tile == wanted : goalRegion(node.tile)))
+                    {
+                        best = node;
+                        complete = true;
+                        break;
+                    }
+
+                    if (Distance(node.tile, wanted) < bestDistance)
+                    {
+                        best = node;
+                        bestDistance = Distance(node.tile, wanted);
+                    }
                 }
             }
 
@@ -635,6 +822,15 @@ namespace Slugchat
             if (!complete && !hiddenTarget && updates < 4096 && portal && mark != null &&
                 mark.kind == "exit" && state.habitat.shelter && state.habitat.doorOpening && !state.habitat.doorClosing)
                 return Empty(physics, "waiting", "waiting_for_shelter_door");
+            if (!complete && portal && target.kind != "tunnel" &&
+                (mark != null && mark.kind == "exit" || hiddenTarget && target.kind == "exit") &&
+                goalRegion == null && session.defense == null && session.allowed == null && session.allowPipes &&
+                updates < 4096 && !grid.FullyObserved)
+            {
+                PrimitiveNode waypoint;
+                if (session.ExitWaypoint(wanted,reached,out waypoint)) best = waypoint;
+                else if (Session.Tried(reached,best.tile)) best = start;
+            }
             // Closing the distance to a disconnected exit cannot reveal any
             // new terrain in a fully observed room. Never spend the action on
             // such a frontier, or infer disconnection from a partial search.
@@ -679,9 +875,364 @@ namespace Slugchat
             };
         }
 
+        private static bool FindBestFoodRoute(Session session, Landmark mark, IntVector2 wanted, Vector2 itemPoint,
+            float graspRange, List<IntVector2> pickupStances, out PrimitiveNode bestNode, out PrimitiveStep terminalStep, out float bestTotal)
+        {
+            bestNode = session.start;
+            terminalStep = null;
+            bestTotal = float.PositiveInfinity;
+            var grid = session.grid;
+            var physics = session.physics;
+            var costs = session.costs;
+            var room = session.room;
+            bool found = false;
+
+            // 1. Static grasp (preferring wanted tile first when settled to preserve PlannerSlices parity).
+            if (pickupStances != null && pickupStances.Count > 0)
+            {
+                var stanceSet = new HashSet<IntVector2>(pickupStances, TileComparer.Instance);
+                bool hasWanted = stanceSet.Contains(wanted);
+                if (hasWanted)
+                {
+                    PrimitiveNode wantedNode = default(PrimitiveNode);
+                    float wantedCost = float.PositiveInfinity;
+                    bool wantedFound = false;
+                    foreach (var node in session.visited)
+                    {
+                        if (node.tile != wanted) continue;
+                        bool tip;
+                        if (!NavigationEntities.StaticGraspable(grid, node, itemPoint, graspRange, out tip)) continue;
+                        float c = costs[node] + (tip ? 12f : 0f);
+                        if (!wantedFound || c < wantedCost) { wantedNode = node; wantedCost = c; wantedFound = true; }
+                    }
+                    if (wantedFound)
+                    {
+                        bestNode = wantedNode;
+                        bestTotal = wantedCost;
+                        found = true;
+                    }
+                }
+                if (!found)
+                {
+                    foreach (var node in session.visited)
+                    {
+                        if (!stanceSet.Contains(node.tile)) continue;
+                        bool tip;
+                        if (!NavigationEntities.StaticGraspable(grid, node, itemPoint, graspRange, out tip)) continue;
+                        float c = costs[node] + (tip ? 12f : 0f);
+                        if (!found || c < bestTotal) { bestNode = node; bestTotal = c; found = true; }
+                    }
+                }
+            }
+
+            // A live climber can intercept between two stance centers on its
+            // current pole. Never launch a blind jump at a mobile snapshot.
+            if (mark.mobile && (session.start.support != "beam" || mark.kind != "food")) return found;
+
+            var itemTile = room.GetTilePosition(itemPoint);
+            int maxHold = Math.Max(1, Mathf.CeilToInt(physics.jumpHoldBoost / physics.jumpBoostDecay));
+
+            // 2. Existing graph edges whose real head sweep passes inside the grasp envelope with VisualContact.
+            foreach (var u in session.visited)
+            {
+                if (Math.Abs(u.tile.x - itemTile.x) > 7 || u.tile.y < itemTile.y - 7 || u.tile.y > itemTile.y + 3) continue;
+                if (mark.mobile && (u.support != "beam" || u.tile.x != session.start.tile.x)) continue;
+                float baseCost = costs[u];
+                if (baseCost >= bestTotal) continue;
+                foreach (var edge in mark.mobile ? session.UsableEdges(u) : grid.Outgoing(u))
+                {
+                    if (edge.step.kind != "JumpTo" && edge.step.kind != "ClimbBeam" && edge.step.kind != "DropFromBeam") continue;
+                    if (mark.mobile && (edge.step.kind != "ClimbBeam" || edge.to.support != "beam" ||
+                        edge.to.tile.x != u.tile.x)) continue;
+                    if (session.Reserved(edge.to.tile) || session.Excluded(edge.step)) continue;
+                    float total = baseCost + edge.step.cost;
+                    if (total >= bestTotal) continue;
+                    if (EdgeTouchesFood(grid, u, edge, itemPoint, graspRange))
+                    {
+                        bestNode = u;
+                        terminalStep = edge.step;
+                        bestTotal = total;
+                        found = true;
+                    }
+                }
+            }
+
+            if (mark.mobile) return found;
+            // 3. Query-time safe JumpTo arcs (beam_tip, vertical_beam side jump, floor jump) landing on verified safe support.
+            foreach (var u in session.visited)
+            {
+                if (Math.Abs(u.tile.x - itemTile.x) > 5 || u.tile.y < itemTile.y - 7 || u.tile.y > itemTile.y + 1) continue;
+                float baseCost = costs[u];
+                if (baseCost >= bestTotal) continue;
+
+                if (u.support == "beam" && NavigationEntities.CanBeamTip(grid, u.tile) && OrdinaryJump.VerticalProfile(physics))
+                {
+                    foreach (int dir in new[] { 0, -1, 1 })
+                    {
+                        PrimitiveStep arc = TryFoodArc(session, u, "beam_tip", dir, maxHold, itemPoint, graspRange);
+                        if (arc == null || session.Excluded(arc)) continue;
+                        float total = baseCost + arc.cost;
+                        if (total < bestTotal) { bestNode = u; terminalStep = arc; bestTotal = total; found = true; }
+                    }
+                }
+                if (u.support == "beam")
+                {
+                    foreach (int dir in new[] { -1, 1 })
+                    {
+                        PrimitiveStep arc = TryFoodArc(session, u, "vertical_beam", dir, 0, itemPoint, graspRange);
+                        if (arc == null || session.Excluded(arc)) continue;
+                        float total = baseCost + arc.cost;
+                        if (total < bestTotal) { bestNode = u; terminalStep = arc; bestTotal = total; found = true; }
+                    }
+                }
+                if (u.support == "floor" && grid.HeadClear(u.tile))
+                {
+                    foreach (int dir in new[] { 0, -1, 1 })
+                    {
+                        PrimitiveStep arc = TryFoodArc(session, u, "floor", dir, maxHold, itemPoint, graspRange);
+                        if (arc == null || session.Excluded(arc)) continue;
+                        float total = baseCost + arc.cost;
+                        if (total < bestTotal) { bestNode = u; terminalStep = arc; bestTotal = total; found = true; }
+                    }
+                }
+            }
+
+            return found;
+        }
+
+        private static bool EdgeTouchesFood(PrimitiveGrid grid, PrimitiveNode u, PrimitiveEdge edge, Vector2 itemPoint, float graspRange)
+        {
+            var room = grid.room;
+            var physics = grid.physics;
+            if (edge.step.kind == "ClimbBeam")
+            {
+                var a = room.MiddleOfTile(u.tile);
+                var b = room.MiddleOfTile(edge.to.tile);
+                var closest = Custom.ClosestPointOnLineSegment(a, b, itemPoint);
+                return Vector2.Distance(closest, itemPoint) <= graspRange && grid.VisualContact(closest, itemPoint);
+            }
+            int ticks = Math.Max(1, edge.step.flightTicks);
+            var from = u.tile;
+            var to = edge.to.tile;
+            int dir = Math.Sign(to.x - from.x);
+            PhysicsProfile.FlightState state;
+            if (edge.step.launchMode == "beam_tip")
+            {
+                var rear = room.MiddleOfTile(from + new IntVector2(0, 1));
+                state = dir == 0 ? physics.BeginFlight(0, rear, 0, 0f) : physics.BeginBeamJump(rear, dir);
+            }
+            else if (u.support == "beam")
+            {
+                state = physics.BeginFlight(dir != 0 ? 2 : 6, room.MiddleOfTile(from), dir, 0f);
+            }
+            else if (u.support == "floor")
+            {
+                string mode = edge.step.launchMode;
+                if (dir != 0 && (mode == "running_ledge" || mode == "running_floor" || mode == "running_beam"))
+                {
+                    var origin = grid.RunningTakeoffOrigin(from, dir, false);
+                    state = physics.BeginRunningJump(origin, dir);
+                }
+                else
+                {
+                    var rear = new Vector2(room.MiddleOfTile(from).x, from.y * 20f + physics.rearRadius);
+                    state = dir == 0 ? physics.BeginFlight(0, rear, 0, 0f) : physics.BeginBeamJump(rear, dir);
+                }
+            }
+            else return false;
+
+            bool touched = false;
+            for (int tick = 1; tick <= ticks; tick++)
+            {
+                physics.AdvanceFlight(state, edge.step.holdFrames, null);
+                if (!grid.SweepChunks(state.previousHead, state.preConnectionHead, state.previousRear, state.preConnectionRear, null) ||
+                    !grid.SweepChunks(state.preConnectionHead, state.head, state.preConnectionRear, state.rear, null))
+                    return false;
+                if (!touched && Vector2.Distance(state.head, itemPoint) <= graspRange && grid.VisualContact(state.head, itemPoint))
+                    touched = true;
+            }
+            if (!touched) return false;
+            // Ensure the simulated arc actually agrees with the graph edge's landing tile;
+            // otherwise a short steered JumpTo (e.g. SU_A38 [29,10]->[30,9]) could falsely claim a distant fruit.
+            var landCenter = room.MiddleOfTile(to);
+            var anchor = edge.to.support == "floor" ? state.rear : state.head;
+            return Math.Abs(anchor.x - landCenter.x) <= 20f && Math.Abs(anchor.y - landCenter.y) <= 28f;
+        }
+
+        private static PrimitiveStep TryFoodArc(Session session, PrimitiveNode u, string launchMode,
+            int dir, int hold, Vector2 itemPoint, float graspRange)
+        {
+            var grid = session.grid;
+            var room = grid.room;
+            var physics = grid.physics;
+            var path = launchMode == "beam_tip" ? new HashSet<IntVector2>(TileComparer.Instance) : null;
+            Vector2 rear;
+            PhysicsProfile.FlightState state;
+            if (launchMode == "beam_tip")
+            {
+                var cap = u.tile + new IntVector2(0, 1);
+                rear = room.MiddleOfTile(cap);
+                var head = rear + Vector2.up * physics.bodyLength;
+                var uCenter = room.MiddleOfTile(u.tile);
+                if (!grid.SweepChunks(uCenter, head, uCenter - Vector2.up * physics.bodyLength, rear, path))
+                    return null;
+                state = dir == 0 ? physics.BeginFlight(0, rear, 0, 0f) : physics.BeginBeamJump(rear, dir);
+            }
+            else if (launchMode == "vertical_beam")
+            {
+                rear = room.MiddleOfTile(u.tile);
+                state = physics.BeginFlight(2, rear, dir, 0f);
+            }
+            else
+            {
+                rear = new Vector2(room.MiddleOfTile(u.tile).x, u.tile.y * 20f + physics.rearRadius);
+                state = dir == 0 ? physics.BeginFlight(0, rear, 0, 0f) : physics.BeginBeamJump(rear, dir);
+            }
+
+            bool touchedFood = Vector2.Distance(state.head, itemPoint) <= graspRange && grid.VisualContact(state.head, itemPoint);
+            int budget = Math.Min(96, physics.FlightBudget(state));
+            bool risingProfile = OrdinaryJump.VerticalProfile(physics);
+            for (int tick = 1; tick <= budget; tick++)
+            {
+                physics.AdvanceFlight(state, hold, null);
+                bool rising = state.head.y >= state.previousHead.y;
+                if (touchedFood && state.rearVelocity.y < 0f && state.rear.y < state.previousRear.y)
+                {
+                    int landX = room.GetTilePosition(state.rear).x;
+                    int prevFloorY = (int)Math.Floor((state.previousRear.y - physics.rearRadius) / 20f);
+                    int currFloorY = room.GetTilePosition(state.rear).y;
+                    var candidates = prevFloorY == currFloorY
+                        ? new[] { new IntVector2(landX, prevFloorY) }
+                        : new[] { new IntVector2(landX, prevFloorY), new IntVector2(landX, currFloorY) };
+                    foreach (var floorTile in candidates)
+                    {
+                        if (!grid.Open(floorTile) || !grid.At(floorTile).Contains(new PrimitiveNode(floorTile, "floor")) ||
+                            session.Reserved(floorTile)) continue;
+                        float surfaceY = floorTile.y * 20f + physics.rearRadius;
+                        if (state.previousRear.y >= surfaceY - 1f && state.rear.y <= surfaceY + 1f)
+                        {
+                            float t = state.previousRear.y > state.rear.y
+                                ? Mathf.Clamp01((state.previousRear.y - surfaceY) / (state.previousRear.y - state.rear.y))
+                                : 1f;
+                            var landRear = Vector2.Lerp(state.previousRear, state.rear, t);
+                            var landHead = Vector2.Lerp(state.previousHead, state.head, t);
+                            if (grid.SweepChunks(state.previousHead, landHead, state.previousRear, landRear, path))
+                            {
+                                var step = new PrimitiveStep
+                                {
+                                    kind = "JumpTo",
+                                    launchMode = launchMode,
+                                    fromSupport = u.support,
+                                    toSupport = "floor",
+                                    takeoffTile = new[] { u.tile.x, u.tile.y },
+                                    landingTile = new[] { floorTile.x, floorTile.y },
+                                    inward = new[] { dir, 0 },
+                                    holdFrames = hold,
+                                    flightTicks = tick,
+                                    cost = tick + (launchMode == "beam_tip" ? 32f : launchMode == "vertical_beam" ? 20f : 18f),
+                                    minGravity = physics.effectiveGravity * .5f,
+                                    maxGravity = physics.effectiveGravity * 1.5f
+                                };
+                                if (path != null) step.tipClearance = new List<IntVector2>(path).ToArray();
+                                return step;
+                            }
+                        }
+                    }
+                }
+                if (!grid.SweepChunks(state.previousHead, state.preConnectionHead, state.previousRear, state.preConnectionRear, path, risingGrip: risingProfile && rising) ||
+                    !grid.SweepChunks(state.preConnectionHead, state.head, state.preConnectionRear, state.rear, path, risingGrip: risingProfile && rising))
+                    return null;
+
+                if (!touchedFood && Vector2.Distance(state.head, itemPoint) <= graspRange && grid.VisualContact(state.head, itemPoint))
+                    touchedFood = true;
+
+                // Stop searching once we already fell below takeoff level without finding any landing.
+                if (state.rearVelocity.y < 0f && state.rear.y < (u.tile.y - 6) * 20f)
+                    return null;
+
+                if (!touchedFood) continue;
+
+                // 1. Safe beam catch (only after jump hold completes, or returning straight down onto source pole).
+                if (tick > hold || dir == 0 && state.headVelocity.y <= 0f)
+                {
+                    var headTile = room.GetTilePosition(state.head);
+                    if (grid.Open(headTile) && !session.Reserved(headTile) &&
+                        !(launchMode == "vertical_beam" && headTile.x == u.tile.x))
+                    {
+                        var tile = grid.Tile(headTile);
+                        if (tile.verticalBeam || tile.horizontalBeam && state.headVelocity.y <= 0f)
+                        {
+                            string toSupport = tile.verticalBeam ? "beam" : "horizontalBeam";
+                            var snap = tile.verticalBeam ? new Vector2(room.MiddleOfTile(headTile).x, state.head.y) : room.MiddleOfTile(headTile);
+                            if (grid.At(headTile).Contains(new PrimitiveNode(headTile, toSupport)) &&
+                                grid.SweepChunks(state.head, snap, state.rear, state.rear, path))
+                            {
+                                var step = new PrimitiveStep
+                                {
+                                    kind = "JumpTo",
+                                    launchMode = launchMode,
+                                    fromSupport = u.support,
+                                    toSupport = toSupport,
+                                    takeoffTile = new[] { u.tile.x, u.tile.y },
+                                    landingTile = new[] { headTile.x, headTile.y },
+                                    inward = new[] { dir, 0 },
+                                    holdFrames = hold,
+                                    flightTicks = tick,
+                                    cost = tick + (launchMode == "beam_tip" ? 32f : launchMode == "vertical_beam" ? 20f : 18f),
+                                    minGravity = physics.effectiveGravity * .5f,
+                                    maxGravity = physics.effectiveGravity * 1.5f
+                                };
+                                if (path != null) step.tipClearance = new List<IntVector2>(path).ToArray();
+                                return step;
+                            }
+                        }
+                    }
+                }
+
+                // 2. Safe floor landing while descending.
+                if (state.rearVelocity.y < 0f && state.rear.y < state.previousRear.y)
+                {
+                    var floorTile = room.GetTilePosition(state.rear);
+                    if (grid.Open(floorTile) && grid.At(floorTile).Contains(new PrimitiveNode(floorTile, "floor")) &&
+                        !session.Reserved(floorTile))
+                    {
+                        float surfaceY = floorTile.y * 20f + physics.rearRadius;
+                        if (state.previousRear.y >= surfaceY - 1f && state.rear.y <= surfaceY + 1f)
+                        {
+                            var step = new PrimitiveStep
+                            {
+                                kind = "JumpTo",
+                                launchMode = launchMode,
+                                fromSupport = u.support,
+                                toSupport = "floor",
+                                takeoffTile = new[] { u.tile.x, u.tile.y },
+                                landingTile = new[] { floorTile.x, floorTile.y },
+                                inward = new[] { dir, 0 },
+                                holdFrames = hold,
+                                flightTicks = tick,
+                                cost = tick + (launchMode == "beam_tip" ? 32f : launchMode == "vertical_beam" ? 20f : 18f),
+                                minGravity = physics.effectiveGravity * .5f,
+                                maxGravity = physics.effectiveGravity * 1.5f
+                            };
+                            if (path != null) step.tipClearance = new List<IntVector2>(path).ToArray();
+                            return step;
+                        }
+                    }
+                }
+            }
+            return null;
+        }
+
         private const float RetreatBiteRadius = 29f;
         private const float MinimumThreatSpeed = 4.2f;
         private const float RetreatPickupBufferTicks = 8f;
+
+        internal static bool HasEffectiveRetreatWeapon(Observation state)
+        {
+            var profile = PredatorProfiles.Of(state.danger);
+            return state.heldItems != null && Array.Exists(state.heldItems,
+                item => item != null && item.throwable && profile.Accepts(item.itemType));
+        }
 
         internal static bool CanSeekRetreatWeapon(Observation state)
         {
@@ -692,7 +1243,7 @@ namespace Slugchat
             if (danger == null || !danger.visible || danger.profile == "unstoppable_reach" ||
                 profile.Name == "unstoppable_reach" || state.habitat != null &&
                 (state.habitat.rainTicks > 0 || state.habitat.campaign != null) && state.habitat.rainTicks < 2200) return false;
-            if (Array.Exists(state.heldItems, item => item.throwable && profile.Accepts(item.itemType))) return false;
+            if (HasEffectiveRetreatWeapon(state)) return false;
             var head = RouteHazards.Head(state);
             var rear = RouteHazards.Foot(state);
             var primary = PrimaryThreat(state);
@@ -803,7 +1354,9 @@ namespace Slugchat
                     return (!safeSide.HasValue || !GetsCloser(safeSide.Value, mouth, primary.position)) &&
                         SafeSegment("portal", from, mouth) && SafeSegment("landing", to, to);
                 }
-                bool flying = step.kind == "JumpTo" || step.kind == "DropFromBeam" || step.kind == "PounceTo";
+                var contract = PrimitiveRegistry.Contract(step.kind);
+                if (contract == null) return false;
+                bool flying = contract.RequiresLaunch;
                 if (!flying) return SafeSegment(step.kind == "ClimbBeam" ? "climb" : "ground", from, to);
                 return SafeFlight(step, from, to, safeSide) && SafeSegment("landing", to, to);
             }
@@ -1077,9 +1630,10 @@ namespace Slugchat
                         if (weaponSafety.CanTraverse(step, at, mouth)) exitWeapon = pathWeapon;
                     }
                     float? penalty = defense == null || defense.ReturnPenalty == null ? null : defense.ReturnPenalty(mark);
+                    float neighborPenalty = defense == null || defense.NeighborPenalty == null ? 0f : defense.NeighborPenalty(mark);
                     float score = Safety(state, session, node, cost, mark, defense, bias, ally, origin.y, startDistance,
-                        out cover, penalty.HasValue) - riskPenalty + exitWeapon.value - penalty.GetValueOrDefault();
-                    if (penalty > 0f || defense != null && defense.AvoidReturnMouth(mark))
+                        out cover, penalty.HasValue) - riskPenalty + exitWeapon.value - penalty.GetValueOrDefault() - neighborPenalty;
+                    if (penalty > 0f || neighborPenalty > 0f || defense != null && defense.AvoidReturnMouth(mark))
                     {
                         if (score > fallbackSafety + 1f)
                         {
@@ -1245,7 +1799,29 @@ namespace Slugchat
                         return true;
                 return false;
             };
-            return PlanUsing(session, new NavigationTarget { kind = "point", room = state.room, x = current.x, y = current.y }, false, safeFloor);
+            var plan = PlanUsing(session, new NavigationTarget { kind = "point", room = state.room, x = current.x, y = current.y }, false, safeFloor);
+            if (plan.status == "complete" || plan.status == "waiting" || plan.reason != "no_path_in_current_graph")
+                return plan;
+            // Some room exits open onto poles, horizontal bars, or non-floor corridors.
+            // Fall back to any verified non-mouth support so egress does not stall to timeout.
+            var mouth = state.ownArrival != null && state.ownArrival.room == state.room ?
+                new IntVector2(state.ownArrival.tileX, state.ownArrival.tileY) : (IntVector2?)null;
+            Func<IntVector2, bool> safeSupport = tile =>
+            {
+                if (!session.grid.Known(tile) || session.Reserved(tile) ||
+                    session.grid.Tile(tile).Terrain == Room.Tile.TerrainType.ShortcutEntrance ||
+                    mouth.HasValue && tile == mouth.Value)
+                    return false;
+                foreach (var node in session.grid.At(tile))
+                    if (node.support == "beam" || node.support == "horizontalBeam")
+                        return true;
+                return false;
+            };
+            var fallback = new Session(state, room, session.seen, session.view, false, session.allowed, null, false,
+                defense: session.latestDefense);
+            if (fallback.errorReason != null) return plan;
+            var alt = PlanUsing(fallback, new NavigationTarget { kind = "point", room = state.room, x = current.x, y = current.y }, false, safeSupport);
+            return alt.status == "complete" ? alt : plan;
         }
 
         private static PrimitiveStep PipeExit(Observation state, PrimitiveGrid grid, PhysicsProfile physics, Landmark mark)
@@ -1311,7 +1887,8 @@ namespace Slugchat
                 var last = result.Count <= (keepFirst ? 1 : 0) ? null : result[result.Count - 1];
                 // Keep changes of support explicit: floor->corridor->floor must
                 // retain the exit edge that waits for both chunks to clear it.
-                if (last != null && step.kind == last.kind && (step.kind == "Walk" || step.kind == "ClimbBeam" || step.kind == "CrawlCorridor") && last.fromSupport == last.toSupport && step.fromSupport == step.toSupport && last.toSupport == step.fromSupport && last.landingTile[0] == step.takeoffTile[0] && last.landingTile[1] == step.takeoffTile[1] && Math.Sign(last.landingTile[0] - last.takeoffTile[0]) == Math.Sign(step.landingTile[0] - step.takeoffTile[0]) && Math.Sign(last.landingTile[1] - last.takeoffTile[1]) == Math.Sign(step.landingTile[1] - step.takeoffTile[1]))
+                var contract = last == null || last.kind != step.kind ? null : PrimitiveRegistry.Contract(step.kind);
+                if (contract != null && contract.CanMerge(last, step))
                 {
                     // Never mutate an edge cached in PrimitiveGrid.
                     result[result.Count - 1] = new PrimitiveStep
@@ -1433,6 +2010,29 @@ namespace Slugchat
                     }
                 }
             }
+            // Mirror lip/slope recovery for the leading chunk when grounded in Crawl
+            // (e.g. perched on a narrow slope edge like SU_A38 [21,8]).
+            if (kind == "floor" && state.headContactY == -1 && state.headTerrainRadius.HasValue &&
+                (state.bodyMode == "Crawl" || head.y == foot.y) && grid.Open(foot) && grid.Open(head))
+            {
+                float radius = state.headTerrainRadius.Value;
+                if (grid.SlopeStart(new Vector2(state.x, state.y), new Vector2(state.footX, state.footY),
+                    radius, state.headContactY, state.headOnSlope, out start)) return true;
+                if (state.headOnSlope == 0 && radius >= 1f && radius < 20f)
+                {
+                    int left = Mathf.FloorToInt((state.x - radius + 1f) / 20f);
+                    int right = Mathf.FloorToInt((state.x + radius - 1f) / 20f);
+                    for (int x = left; x <= right; x++)
+                    {
+                        var below = new IntVector2(x, head.y - 1);
+                        if (x == head.x || !grid.Known(below) || !grid.Tile(below).Solid) continue;
+                        var lip = new IntVector2(x, head.y);
+                        if (!grid.Open(lip) || grid.Tile(lip).Terrain != Room.Tile.TerrainType.Air) continue;
+                        foreach (var node in grid.At(lip))
+                            if (node.support == "floor") { start = node; return true; }
+                    }
+                }
+            }
             if (kind == "floor" && state.grounded && grid.Open(foot) && grid.Open(head))
                 foreach (var tile in new[]
                 {
@@ -1484,7 +2084,7 @@ namespace Slugchat
 
         internal static bool IsKnownOpen(Room room, IntVector2 tile, HashSet<IntVector2> seen, Rect view)
         {
-            return room != null && tile.x >= 0 && tile.y >= 0 && tile.x < room.TileWidth && tile.y < room.TileHeight && (seen != null && seen.Contains(tile) || view.Contains(room.MiddleOfTile(tile))) && !room.GetTile(tile).Solid && !room.GetTile(tile).wormGrass && !room.GetTile(tile).AnyWater;
+            return TerrainContact.Known(room, tile, seen, view) && TerrainContact.DryOpen(room.GetTile(tile));
         }
 
         private static float ThreatCost(Observation state, PrimitiveGrid grid, IntVector2 tile, DefensePlanContext defense)
@@ -1593,7 +2193,7 @@ namespace Slugchat
             {
                 float separation = Vector2.Distance(point, ally.Value);
                 if (separation >= 40f)
-                    return score + Mathf.Max(0f, 150f - Math.Abs(separation - 65f) * 2f);
+                    return score + Mathf.Max(0f, 175f - Math.Abs(separation - 65f) * 2f);
             }
             return score;
         }

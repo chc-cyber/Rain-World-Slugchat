@@ -76,6 +76,8 @@ namespace Slugchat
         {
             if (!fruit.x.HasValue || !fruit.y.HasValue) return null;
             var candidates = new List<ScoredFoodApproach>();
+            float range = NavigationEntities.GraspRange(fruit);
+            var point = new Vector2(fruit.x.Value, fruit.y.Value);
             for (int col = fruit.tileX - 2; col <= fruit.tileX + 2; col++)
                 for (int row = fruit.tileY - 8; row <= fruit.tileY + 1; row++)
                 {
@@ -84,8 +86,9 @@ namespace Slugchat
                     float dx = Math.Abs(room.MiddleOfTile(at).x - fruit.x.Value);
                     float rise = fruit.y.Value - (row * 20f + 26f);
                     bool headroom = FoodApproachClear(room, at + new IntVector2(0, 1));
-                    string finish = Math.Abs(rise) <= 30 && dx <= 31 ? "pickup" :
-                        headroom && rise >= 18 && rise <= 76 && dx <= 22 ? "jump" : null;
+                    var head = new Vector2(room.MiddleOfTile(at).x, row * 20f + 26f);
+                    string finish = dx * dx + rise * rise <= range * range && room.VisualContact(head, point) ? "pickup" :
+                        headroom && rise >= 18 && rise <= 52 && dx <= 22 ? "jump" : null;
                     if (finish != null)
                     {
                         float score = dx + Math.Abs(rise) * .25f + (finish == "jump" ? 20f : 0f);
@@ -104,7 +107,7 @@ namespace Slugchat
                             !FoodApproachClear(room, tip + above + above)) continue;
                         float beamRise = fruit.y.Value - (tip.y + 2) * 20f;
                         float beamDx = Math.Abs(room.MiddleOfTile(beam).x - fruit.x.Value);
-                        if (beamRise < 18 || beamRise > 76 || beamDx > 28) continue;
+                        if (beamRise < 18 || beamRise > 48 || beamDx > 28) continue;
                         float score = 55f + dx + beamDx + beamRise * .1f;
                         AddFoodApproach(candidates, new FoodApproachHint { at = new[] { col, row },
                             beam = new[] { beamCol, row, tip.y }, finish = "beam" }, score);
@@ -194,6 +197,8 @@ namespace Slugchat
             // Approximate ordinary BeamTip movement for ranking. Pickup and contact still require game receipts.
             float startX = tip.x * 20f + 10f - 3f * direction;
             float startHead = tip.y * 20f + 41f, previousX = startX, previousFoot = startHead - 17f;
+            float range = NavigationEntities.GraspRange(fruit);
+            var point = new Vector2(fruit.x.Value, fruit.y.Value);
             for (int step = 0; step <= 84; step++)
             {
                 float t = step * .5f;
@@ -227,8 +232,9 @@ namespace Slugchat
                     return false;
                 if (t >= 6f)
                 {
-                    float dx = (fruit.x.Value - x) / 51f, dy = (fruit.y.Value - head) / 62f;
-                    score = Math.Min(score, dx * dx + dy * dy);
+                    var sample = new Vector2(x, head);
+                    float distance = (point - sample).sqrMagnitude / (range * range);
+                    if (distance < score && distance <= 1f && room.VisualContact(sample, point)) score = distance;
                 }
                 previousX = x;
                 previousFoot = foot;

@@ -1,9 +1,9 @@
 {
   "id": "slugchat",
   "name": "Slugchat",
-  "version": "0.4.9",
+  "version": "0.4.10",
   "authors": "Rain World Slugchat",
-  "description": "Local AI role control, in-game conversation and companion navigation.",
+  "description": "Local AI role control, in-game conversation, companion navigation and AI seat setup for Jolly Co-op.",
   "requirements": [],
   "requirements_names": [],
   "tags": ["Game Mechanics"]

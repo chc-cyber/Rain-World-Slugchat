@@ -23,7 +23,7 @@ namespace Slugchat
         private bool corridorLipRetried;
         private bool airbornePipeApproach;
         private const int AirbornePipeTicks = 12;
-        private int held, settled;
+        private int held, settled, activeBeamHold;
         private long stepTick, launchTick, lastTick = -1, graspSinceTick = -1;
         private long progressTick;
         private long platformReleaseTick = -1;
@@ -41,6 +41,7 @@ namespace Slugchat
         private long supportWaitSince = -1;
         private float floorContactRearY;
         private float bestDistance = Single.PositiveInfinity;
+        private float bestSwingSpeed = Single.PositiveInfinity;
         private Vector2 lastHead, lastRear, lastHeadVelocity, lastRearVelocity;
         private Command lastInput;
         private Player controlledActor;
@@ -48,6 +49,7 @@ namespace Slugchat
         private IntVector2? targetTile;
         private long targetReplanTick;
         private IntVector2? reachedFrontier;
+        private readonly List<IntVector2> exploredFrontiers = new List<IntVector2>();
         private RouteHazardObservation pendingHazard;
         private PrimitiveStep hazardStep;
         private long hazardTick;
@@ -77,11 +79,12 @@ namespace Slugchat
         {
             stepTick = progressTick = tick;
             bestDistance = Single.PositiveInfinity;
+            bestSwingSpeed = Single.PositiveInfinity;
             launchTick = 0;
             walkLandingDeadline = platformReleaseTick = beamLostTick = pipeContactGapTick =
                 corridorGrabTick = climbMotionTick = graspSinceTick = standingTick = returnedTick = retreatPickupWindowSince = -1;
             retreatPickupPoint = null;
-            held = settled = 0;
+            held = settled = activeBeamHold = 0;
             corridorLipRetried = false;
             launched = detached = pipeSuctionObserved = airbornePipeApproach = false;
             ResetPounceStep();

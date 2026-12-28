@@ -30,6 +30,7 @@ namespace Slugchat
         public float adrenaline;
         public bool standing, groundedBoth;
         public bool corridorStableSupport;
+        internal bool corridorAtRest;
         internal bool nativeWallContact;
         internal int followWallSide;
         public bool? restReady;
@@ -146,12 +147,25 @@ namespace Slugchat
         public bool toolForageSupported;
         public TacticalObservation tactics;
         public CombatObservation combat;
+        public bool combatActionSupported;
+        public CombatActionReceipt combatAction;
+        internal Command combatInput;
+        internal string combatPhase;
+        internal long combatActionId;
+        internal bool combatYieldToEscape;
         public CaptureObservation capture;
         internal bool captureSelfObserved, incidentBodyChanged;
         internal bool captureAutoVoice;
         public SelfRescueObservation selfRescue;
         public bool dangerWarned, defenseActive;
         public bool? dangerNativeStep;
+
+        internal Observation WithActionRevision(long revision)
+        {
+            var copy = (Observation)MemberwiseClone();
+            copy.actionRevision = revision;
+            return copy;
+        }
     }
 
     public sealed class Danger
@@ -202,7 +216,7 @@ namespace Slugchat
         public bool predator;
         public bool mobile;
         public string itemId;
-        public string itemType, weaponMode;
+        public string itemType, weaponMode, combatRole;
         public bool? equipmentPickable;
         public string forageEmbeddedIn;
         public string foodCreatureType;
@@ -263,9 +277,20 @@ namespace Slugchat
 
     public sealed class HeldItem
     {
-        public string itemId, itemType, creatureType, carryValue;
+        public string itemId, itemType, creatureType, carryValue, combatRole;
         public int hand;
         public bool throwable, placementAllowed;
+    }
+
+    public sealed class CombatActionReceipt
+    {
+        public long id, epoch, storySession, tick, dangerGeneration, actionRevision;
+        public int slot;
+        public string room;
+        public string status, phase, reason, detail;
+        public string targetId, targetCreature, mode;
+        public int throws, hits;
+        public bool targetDead, targetStunned;
     }
 
     public sealed partial class ItemInteraction
@@ -309,7 +334,7 @@ namespace Slugchat
         public string id, type, creature, weaponMode;
         public float x, y, vx, vy;
         public bool held;
-        public bool? alive;
+        public bool? alive, predator, hostile;
     }
 
     public sealed class GateState
@@ -326,6 +351,8 @@ namespace Slugchat
     public sealed partial class Command
     {
         internal long nativeCounterId, nativeCounterTick;
+        internal long nativeCombatActionId, nativeCombatTick;
+        internal int? nativeCombatHand;
         internal string nativeNavigationItem;
         public string op;
         public string mode;
@@ -362,6 +389,8 @@ namespace Slugchat
         public string equipmentPickup, equipmentRecoverFrom, equipmentDropItem, equipmentDropKind;
         public int? equipmentDropHand;
         public string forageThrowItem, forageThrowTarget;
+        public string combatTargetId, combatMode;
+        public int? combatMaxThrows;
         public string technique;
         public bool boost;
         public int? bank, height;

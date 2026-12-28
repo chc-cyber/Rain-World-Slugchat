@@ -75,7 +75,7 @@ namespace Slugchat
                 orig(current, type, from, to);
         }
 
-        private static bool NaturalHostile(CreatureTemplate template)
+        internal static bool NaturalHostile(CreatureTemplate template)
         {
             if (template == null || template.type == CreatureTemplate.Type.Slugcat) return false;
             return template.TopAncestor().type == CreatureTemplate.Type.LizardTemplate ||

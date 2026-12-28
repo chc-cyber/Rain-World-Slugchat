@@ -1,0 +1,1 @@
+请核对当前会话实际可用的 Slugchat 工具，忽略宿主前缀，应有 session、play、look、tactics，可选 manual_move。若看到 wait_event 或缺工具，请停下并指导我重载正确的服务。只调用 session(action="status") 检查本会话，不注册、不改席、不发动作。区分游戏桥、menu.status=assigned 和 slot=2、同一会话本次进档的 story_ready 和房间。没有回执标为待确认，未注册不说明游戏未启动。只告诉我第一个卡点和下一步，不输出路径、密钥、配置、身份或记忆。

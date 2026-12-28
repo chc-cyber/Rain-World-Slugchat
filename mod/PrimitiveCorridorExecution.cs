@@ -10,6 +10,27 @@ namespace Slugchat
         private Command ExecuteCorridor(Player actor, Observation frame, Room room, HashSet<IntVector2> seen, Rect view,
             PrimitiveStep step, IntVector2 from, IntVector2 to, Vector2 landing, int direction, Vector2 transfer)
         {
+            if(step.launchMode==ShaftTurn.Mode)
+                return TurnInShaft(actor,frame,room,seen,view,step,from,to,direction);
+            // At a closed shaft bottom the leading chunk contacts the floor
+            // while the rear is still in the shaft. Waiting for both to be
+            // level would keep pressing down forever.
+            if (from.x == to.x && from.y > to.y && frame.bodyMode == "CorridorClimb" &&
+                step.toSupport == "floor" && HasStepInput(frame.tick) && receipt.stepIndex + 1 < plan.steps.Length &&
+                room.GetTilePosition(actor.mainBodyChunk.pos) == to && actor.mainBodyChunk.ContactPoint.y < 0 &&
+                room.GetTilePosition(actor.bodyChunks[1].pos) == to + new IntVector2(0,1) &&
+                KnownFloor(room,to,seen,view))
+            {
+                var next = plan.steps[receipt.stepIndex + 1];
+                if (ValidStep(next) && next.kind == "CrawlCorridor" && next.toSupport == "corridor" &&
+                    next.takeoffTile[0] == to.x && next.takeoffTile[1] == to.y && next.landingTile[1] == to.y &&
+                    Math.Abs(next.landingTile[0] - to.x) == 1 &&
+                    SurfaceFailure(actor,frame,room,seen,view,next) == null)
+                {
+                    Advance(frame.tick);
+                    return Continue(actor,frame,room,seen,view,step);
+                }
+            }
             if (DownToPole(step) && !CorridorPose(frame))
             {
                 var grip = CaptureCorridorPole(actor, frame, room, seen, view, step, to);
@@ -48,11 +69,34 @@ namespace Slugchat
                     End("blocked", "native_support_lost", frame.tick);
                     return new Command();
                 }
+                // Both chunks may leave the tunnel in one tile before the
+                // native floor contacts arrive. Do not manufacture grounding.
+                if (step.fromSupport == "corridor" && step.toSupport == "floor" &&
+                    from.y == to.y && direction != 0 && HasStepInput(frame.tick) &&
+                    head == to && room.GetTilePosition(actor.bodyChunks[1].pos) == to &&
+                    KnownFloor(room,to,seen,view) && KnownOpen(room,to,seen,view) &&
+                    WaitForPipeContact(frame.tick))
+                {
+                    receipt.phase = "waiting_for_corridor_floor";
+                    return new Command();
+                }
                 bool crossing = !pipeContinuation && receipt.inputTick > 0 &&
                     step.kind == "CrawlCorridor" && from.y == to.y && direction != 0 &&
                     room.GetTilePosition(actor.bodyChunks[1].pos) == to &&
                     head == to + new IntVector2(direction, 0) &&
                     NativeMovement.ContinuousFloor(room, to, head, p => KnownTile(room, p, seen, view));
+                // During horizontal egress onto a descending ramp the head
+                // may leave corridor mode before either chunk contacts ground.
+                if (step.fromSupport == "corridor" && step.toSupport == "floor" && direction != 0 &&
+                    from.y == to.y && HasStepInput(frame.tick) && head == to &&
+                    room.GetTilePosition(actor.bodyChunks[1].pos) == from &&
+                    KnownFloor(room,from,seen,view) && KnownFloor(room,to,seen,view) &&
+                    NativeMovement.FloorSlope(room,to + new IntVector2(0,-1)) &&
+                    WaitForPipeContact(frame.tick))
+                {
+                    receipt.phase = "waiting_for_ramp_contact";
+                    return new Command();
+                }
                 if ((egress || crossing) && step.fromSupport == "corridor" && step.toSupport == "floor" &&
                     KnownFloor(room, to, seen, view) &&
                     BodyNear(actor, frame, room, to, "floor", ApproachTolerance(frame.physics)))
@@ -62,6 +106,68 @@ namespace Slugchat
                 }
                 else failureDetail = "corridor_no_native_contact";
                 End("blocked", "native_support_lost", frame.tick); return new Command();
+            }
+            // At a T-junction CorridorClimb can persist even though the
+            // graph models the junction as a floor. Follow the validated
+            // outgoing axis instead of braking to rest inside the tunnel.
+            if (frame.bodyMode == "CorridorClimb" && HasStepInput(frame.tick) &&
+                step.fromSupport == "corridor" && step.toSupport == "floor" &&
+                from.y == to.y && direction != 0 && receipt.stepIndex + 1 < plan.steps.Length &&
+                KnownFloor(room,to,seen,view) && KnownOpen(room,to,seen,view))
+            {
+                var next = plan.steps[receipt.stepIndex + 1];
+                var rear = room.GetTilePosition(actor.bodyChunks[1].pos);
+                var front = room.GetTilePosition(actor.mainBodyChunk.pos);
+                var ahead = to + new IntVector2(direction,0);
+                if (ValidStep(next) && next.takeoffTile[0] == to.x && next.takeoffTile[1] == to.y &&
+                    rear == to && (front == to || front == ahead) &&
+                    KnownOpen(room,front,seen,view) && SurfaceFailure(actor,frame,room,seen,view,next) == null)
+                {
+                    // A vertical opening above a continuous tunnel makes
+                    // one graph cell a floor. The body can stay in crawl
+                    // mode across it and must not wait for floor contact.
+                    if (next.kind == "CrawlCorridor" && next.toSupport == "corridor" &&
+                        next.landingTile[0] == ahead.x && next.landingTile[1] == ahead.y &&
+                        front == ahead && KnownFloor(room,ahead,seen,view) &&
+                        CorridorContact(room,ahead) && Continuous(step))
+                    {
+                        Advance(frame.tick);
+                        return Continue(actor,frame,room,seen,view,step);
+                    }
+                    if (next.kind == "CrawlCorridor" && next.toSupport == "corridor" &&
+                        next.landingTile[0] == to.x && next.landingTile[1] == to.y+1 &&
+                        KnownOpen(room,to + new IntVector2(0,1),seen,view))
+                    {
+                        receipt.phase = "turning_up_corridor";
+                        return new Command { x = front == ahead ? -direction : 0, y = 1 };
+                    }
+                    // MergeRuns can combine several level walk cells. Only
+                    // clear the throat into the immediately adjacent cell.
+                    if (next.kind == "Walk" && next.fromSupport == "floor" && next.toSupport == "floor" &&
+                        String.IsNullOrEmpty(next.launchMode) && (next.landingTile[0] - to.x) * direction > 0 &&
+                        next.landingTile[1] == ahead.y && front == to && KnownOpen(room,ahead,seen,view) &&
+                        NativeMovement.ContinuousFloor(room,to,ahead,p => ObserveTile(room,p,seen,view)))
+                    {
+                        receipt.phase = "clearing_corridor";
+                        return new Command { x = direction };
+                    }
+                }
+            }
+            if (frame.bodyMode == "CorridorClimb" && HasStepInput(frame.tick) &&
+                step.fromSupport == "corridor" && step.toSupport == "floor" &&
+                from.y == to.y && direction != 0 && Steer(actor, landing.x, false) == 0 &&
+                KnownFloor(room, to, seen, view) && KnownOpen(room, to, seen, view))
+            {
+                var rear = room.GetTilePosition(actor.bodyChunks[1].pos);
+                var front = room.GetTilePosition(actor.mainBodyChunk.pos);
+                var ahead = to + new IntVector2(direction, 0);
+                if (rear == from && front == to && !CorridorContact(room, to) &&
+                    KnownOpen(room, ahead, seen, view) && KnownFloor(room, ahead, seen, view) &&
+                    NativeMovement.ContinuousFloor(room, to, ahead, p => ObserveTile(room, p, seen, view)))
+                {
+                    receipt.phase = "clearing_corridor";
+                    return new Command { x = direction };
+                }
             }
             // A braking reversal in a one-tile throat ejects the
             // leading chunk. Release input inside the landing envelope

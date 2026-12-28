@@ -1,4 +1,3 @@
-using System.Collections.Generic;
 using HUD;
 using Menu;
 using Menu.Remix.MixedUI;
@@ -22,10 +21,7 @@ namespace Slugchat
         private IMECompositionMode previousIme;
         private GUIStyle keyboard;
         private readonly Row[] rows = new Row[10], choices = new Row[4];
-        private readonly List<Line> lines = new List<Line>();
-        private long revision = -1, lastMessageAt;
-        private float lineWidth;
-        private Speech[] history = new Speech[0];
+        private readonly HistoryLayout history = new HistoryLayout();
         private int selected, target, padFrame = -1, previousX, previousY;
         private readonly int[] recipients = new int[4];
         private int recipientCount, humanMask, occupied;
@@ -42,6 +38,7 @@ namespace Slugchat
             avatar.width = avatar.height = 16f;
             artwork.AddChild(avatar);
             identity = CreateLabel();
+            identity.anchorY = .5f;
             inputLabel = CreateLabel();
             inputLabel.anchorY = 0.5f;
             noticeLabel = CreateLabel();
@@ -105,17 +102,17 @@ namespace Slugchat
             return Mathf.Clamp(editor.cursorIndex, 0, draft.Length);
         }
 
-        private void DrawDraft(float y, float width, int caret)
+        private void DrawDraft(float x, float y, float width, int caret)
         {
             string before = draft.Substring(0, caret);
             string composition = Input.compositionString ?? "";
-            float available = width - Pad * 2f - 8f;
+            float available = width - 8f;
             while (before.Length > 0 && LabelTest.GetWidth(before + composition, false) > available)
                 before = before.Substring(char.IsSurrogatePair(before, 0) ? 2 : 1);
             string active = before + composition;
             inputLabel.text = LabelTest.TrimText(active + draft.Substring(caret), available, false, false);
-            inputLabel.SetPosition(Left + 90 + Pad, y + InputHeight * 0.5f);
-            cursor.SetPosition(Left + 90 + Pad + Mathf.Min(available, LabelTest.GetWidth(active, false)) + 2f,
+            inputLabel.SetPosition(x, y + InputHeight * 0.5f);
+            cursor.SetPosition(x + Mathf.Min(available, LabelTest.GetWidth(active, false)) + 2f,
                 y + InputHeight * 0.5f);
         }
 
