@@ -4,7 +4,7 @@ using System.Linq;
 
 namespace Slugchat.JollyAi
 {
-    internal enum AgentKind { LocalCodex, External, Api }
+    internal enum AgentKind { LocalCodex, External, Api, Mcp }
     internal enum AgentState { Online, Waiting, Offline, Configured }
 
     internal sealed class AgentProfile

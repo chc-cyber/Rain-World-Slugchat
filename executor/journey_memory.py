@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from heapq import heappop, heappush
 from itertools import count, islice
 from actor_session import ActorSessionIdentity, actor_goal_profile
-from advanced_movement import exit_footing
+from corridor_climb import exit_footing
 from threat_state import emergency_danger, escape_summary
 
 

@@ -1,4 +1,4 @@
-# 请 Agent 安装 Slugchat v0.2.0 · Public Alpha 2
+# 请 Agent 安装 Slugchat v0.2.1 · Public Alpha 2
 
 适用 Windows x64、本机 Steam 游戏和已登录的本地工具客户端。玩家只发仓库链接且没有说明意图时，先确认要安装还是了解项目。收到安装请求后，在现有权限内完成下载、校验、安装、配置和检查，遇到确实需要玩家的步骤再交接。不要索取模型密钥、整份配置或身份文件。网页聊天没有本机执行权限时，带玩家走 README 的双击流程。
 
@@ -8,9 +8,9 @@
 - 识别玩家希望接入的客户端。模型名无法确定软件。只有目标不明确或有多个游戏副本时才询问。只改选定的客户端，保留存档、云同步、身份、记忆和其他服务。
 - 正常安装前退出游戏，升级先让旧角色停稳退席并停用旧 Slugchat 服务。不要强制关闭正在运行本任务的客户端。若它锁定配置或退出会覆盖文件，改用解压目录的「安装 Slugchat.cmd」，交接给玩家在关闭客户端后运行。
 
-## 获取并校验 v0.2.0 玩家包
+## 获取并校验 v0.2.1 玩家包
 
-从 [v0.2.0 发行页](https://github.com/chc-cyber/Rain-World-Slugchat/releases/tag/v0.2.0) 获取 [Slugchat-v0.2.0-v2-win64.zip](https://github.com/chc-cyber/Rain-World-Slugchat/releases/download/v0.2.0/Slugchat-v0.2.0-v2-win64.zip) 和 [SHA256SUMS.txt](https://github.com/chc-cyber/Rain-World-Slugchat/releases/download/v0.2.0/SHA256SUMS.txt)。已下载时可以复用该 ZIP。将 `$zip` 设为下载文件路径，运行 `(Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash`，与校验文件中该 ZIP 对应的 64 位十六进制值完整比对，忽略大小写。文件缺失、摘要不唯一或不一致时停止。不要改用 latest、Source code、旧版或其他构建。若玩家明确提供本地测试包和预期哈希，仅在指定的测试范围内使用。
+从 [v0.2.1 发行页](https://github.com/chc-cyber/Rain-World-Slugchat/releases/tag/v0.2.1) 获取 [Slugchat-v0.2.1-v2-win64.zip](https://github.com/chc-cyber/Rain-World-Slugchat/releases/download/v0.2.1/Slugchat-v0.2.1-v2-win64.zip) 和 [SHA256SUMS.txt](https://github.com/chc-cyber/Rain-World-Slugchat/releases/download/v0.2.1/SHA256SUMS.txt)。已下载时可以复用该 ZIP。将 `$zip` 设为下载文件路径，运行 `(Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash`，与校验文件中该 ZIP 对应的 64 位十六进制值完整比对，忽略大小写。文件缺失、摘要不唯一或不一致时停止。不要改用 latest、Source code、旧版或其他构建。若玩家明确提供本地测试包和预期哈希，仅在指定的测试范围内使用。
 
 将校验通过的 ZIP 完整提取到新的可写目录，远离游戏 mods 和原安装目录。检查有 manifest.json、runtime、assistant、executor 和 slugchat。后续采用包内同版 AGENT_INSTALL.md。所有命令由 Agent 在本机运行。只用随包解释器，无需查找、安装、升级或删除玩家的 Python，也无需修改 PATH 或执行 pip。
 
@@ -34,7 +34,7 @@ $target = @('--host', 'codex')
 
 唯一 Steam 副本自动选择。需要指定目录时追加 `$target += @('--game', $game)`，其中 $game 为含 RainWorld.exe 的绝对目录。宿主实际位置不同可追加 `$target += @('--config', $config)`，其中 $config 为对应文件的绝对路径。修正后重新预检。
 
-只在退出码为 0、status 为 planned、发行版本为 `0.2.0` 时继续。向玩家简述所选宿主、现有模组、旧菜单、备份和配置变更。确认已有安装授权及必要的系统权限后使用同一组目标参数。不要重复要求已给出的授权。
+只在退出码为 0、status 为 planned、发行版本为 `0.2.1` 时继续。向玩家简述所选宿主、现有模组、旧菜单、备份和配置变更。确认已有安装授权及必要的系统权限后使用同一组目标参数。不要重复要求已给出的授权。
 
 ```powershell
 & $python -B -X utf8 $setup agent install --yes @target

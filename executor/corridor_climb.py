@@ -1,8 +1,11 @@
 """Read observed corridor tiles and native passage receipts. Movement belongs to L0."""
 from threat_state import emergency_danger
+
 CARDINAL = ((-1, 0), (1, 0), (0, -1), (0, 1))
 TILE = 20
 OPEN = frozenset((".", "|", "-"))
+BEAM_GRIP = frozenset(("ClimbOnBeam", "HangFromBeam", "HangUnderVerticalBeam", "GetUpToBeamTip",
+                       "BeamTip", "StandOnBeam", "GetUpOnBeam"))
 
 
 def corridor_finished_after(before, after, hint):
@@ -47,6 +50,25 @@ def tile_at(habitat, x, y):
 
 def corridor_scope(state):
     return tuple(state.get(key) for key in ("slot", "room", "epoch", "storySession", "dangerGeneration", "actionRevision"))
+
+
+def exit_footing(state):
+    """Return a stable native posture and foot tile for local navigation failures."""
+    x, y = state.get("footX"), state.get("footY")
+    if (x is None or y is None or state.get("carried") or state.get("jumpStun") or state.get("submersion", 0) > .12
+            or state.get("status", "ready") != "ready" or state.get("viewRoom", state["room"]) != state["room"]):
+        return None
+    animation = state.get("animation")
+    mode = state.get("bodyMode")
+    if animation in BEAM_GRIP or animation == "LedgeGrab":
+        posture = animation
+    elif mode == "CorridorClimb":
+        posture = mode
+    elif state.get("grounded"):
+        posture = "crawl" if mode == "Crawl" or animation == "DownOnFours" else "floor"
+    else:
+        return None
+    return posture, int(x // 20), int(y // 20)
 
 
 def dry_pose(state):

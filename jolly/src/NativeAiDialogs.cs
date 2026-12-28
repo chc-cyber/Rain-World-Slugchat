@@ -85,8 +85,8 @@ namespace Slugchat.JollyAi
             }
             else
             {
-                Label(Text("对已配置 Slugchat 的 Codex 说「连接雨世界」。",
-                    "Ask a Codex session with Slugchat to connect to Rain World."), 30, 49, 545);
+                Label(Text("请让已配置 Slugchat 的 AI 加入游戏。",
+                    "Ask your AI to join the game using Slugchat."), 30, 49, 545);
                 Label(Text("会话出现后，回到玩家卡片分配 P1–P4。",
                     "When the session appears, assign it on a P1–P4 player card."), 30, 16, 545);
             }

@@ -1,4 +1,4 @@
-# Slugchat v0.2.0 Public Alpha 2 · 和第一只 AI 蛞蝓猫一起玩
+# Slugchat v0.2.1 Public Alpha 2 · 和第一只 AI 蛞蝓猫一起玩
 
 准备 Windows 10/11 64 位 Steam 版《雨世界》、Downpour 的 Jolly Co-op，以及一个已登录、允许在电脑上运行工具的 AI 客户端。建议先备份存档，用空闲槽试玩。聊天和游戏观察可能发给你的模型服务商，费用沿用客户端账户。安装助手不需要密钥。
 
@@ -6,13 +6,13 @@
 
 把下面这段话和项目链接发给能在本机运行程序的 Agent。
 
-> 请阅读 https://github.com/chc-cyber/Rain-World-Slugchat/blob/v0.2.0/docs/AGENT_INSTALL.md ，在我的 Windows 电脑上核对 v0.2.0 玩家包，安装 Slugchat 并配置我使用的 AI 软件。保留原有配置、角色和存档。请实际完成你有权限执行的步骤，需要我操作时告诉我下一步。重启后请继续检查连接。
+> 请阅读 https://github.com/chc-cyber/Rain-World-Slugchat/blob/v0.2.1/docs/AGENT_INSTALL.md ，在我的 Windows 电脑上核对 v0.2.1 玩家包，安装 Slugchat 并配置我使用的 AI 软件。保留原有配置、角色和存档。请实际完成你有权限执行的步骤，需要我操作时告诉我下一步。重启后请继续检查连接。
 
 Agent 请读包内的 AGENT_INSTALL.md。安装后需要重启 AI 软件时，在新对话说「请按 %LOCALAPPDATA%\SlugchatPlayer\app\AGENT_INSTALL.md 继续检查连接」。只能聊天的 AI 可以按下面的流程带你操作。
 
 ## 自己安装，五步开玩
 
-1. 从 [v0.2.0 发行页](https://github.com/chc-cyber/Rain-World-Slugchat/releases/tag/v0.2.0) 下载 `Slugchat-v0.2.0-v2-win64.zip` 和 `SHA256SUMS.txt`，跳过 Source code。在下载目录打开 PowerShell，运行 `Get-FileHash -Algorithm SHA256 -LiteralPath '.\Slugchat-v0.2.0-v2-win64.zip'`，核对同名文件的摘要。若缺失或不一致，请勿运行。右键 ZIP 选「全部提取」，放在游戏目录之外的空文件夹。运行环境已随包提供。电脑无需安装 Python，已有版本也不用改。
+1. 从 [v0.2.1 发行页](https://github.com/chc-cyber/Rain-World-Slugchat/releases/tag/v0.2.1) 下载 `Slugchat-v0.2.1-v2-win64.zip` 和 `SHA256SUMS.txt`，跳过 Source code。在下载目录打开 PowerShell，运行 `Get-FileHash -Algorithm SHA256 -LiteralPath '.\Slugchat-v0.2.1-v2-win64.zip'`，核对同名文件的摘要。若缺失或不一致，请勿运行。右键 ZIP 选「全部提取」，放在游戏目录之外的空文件夹。运行环境已随包提供。电脑无需安装 Python，已有版本也不用改。
 2. 退出游戏和旧 Slugchat 服务，关闭要配置的 AI 软件。双击 **安装 Slugchat.cmd**，确认游戏目录，选平时用的软件，核对改动后输入 Y。若找不到游戏，在 Steam 右键游戏 → 管理 → 浏览本地文件，复制地址栏路径。升级请保留旧下载目录。
 3. 重新打开 AI 软件，按提示允许本地工具。启动游戏，在 Remix 勾选 **Jolly Co-op** 和 **Slugchat**，应用并重启游戏。只需一个 Slugchat，显示的 0.4.10 是插件内部版本。进入剧情的 Jolly 设置，加入 P1 和 P2。
 4. 把 **3 开始游戏.txt** 发给 AI，保持这个会话开着。也可以复制下面的话。

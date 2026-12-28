@@ -86,6 +86,7 @@ namespace Slugchat.JollyAi
 
         internal static string Kind(Menu.Menu menu, AgentProfile agent)
         {
+            if (agent.Kind == AgentKind.Mcp) return Text(menu, "MCP 客户端", "MCP client");
             if (agent.Kind == AgentKind.LocalCodex) return Text(menu, "本机 Codex", "Local Codex");
             if (agent.Kind == AgentKind.External) return Text(menu, "外部 Agent", "External agent");
             return Text(menu, "API 模型", "API model");

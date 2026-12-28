@@ -83,10 +83,11 @@ async def exchange(reader, writer, op, fields):
 
 
 class MenuAgent:
-    def __init__(self, port, on_assignment, *, enabled=False):
+    def __init__(self, port, on_assignment, *, enabled=False, source="mcp"):
         self.port = port
         self.on_assignment = on_assignment
         self.enabled = enabled
+        self.source = source
         self.identity = None
         self.unsaved_identity = None
         self.profile = None
@@ -171,7 +172,7 @@ class MenuAgent:
             return True
 
     async def _register(self):
-        return await self._request("menu_agent_register", displayName=self.display_name, agentSource="codex")
+        return await self._request("menu_agent_register", displayName=self.display_name, agentSource=self.source)
 
     async def _refresh(self):
         async with self._lock:

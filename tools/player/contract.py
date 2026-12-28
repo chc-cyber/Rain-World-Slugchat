@@ -3,7 +3,7 @@ from hashlib import file_digest, sha256
 import json
 import re
 
-RELEASE_VERSION = "0.2.0"
+RELEASE_VERSION = "0.2.1"
 PYTHON = "3.14.11"
 ARGS = ["-B", "-X", "utf8", "-m", "slugchat.adapters.mcp_actor"]
 TOOLS = ["session", "play", "look", "tactics", "manual_move"]

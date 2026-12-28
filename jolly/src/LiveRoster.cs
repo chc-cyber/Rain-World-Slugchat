@@ -152,10 +152,12 @@ namespace Slugchat.JollyAi
         {
             switch ((source ?? "").ToLowerInvariant())
             {
+                case "mcp":
+                // Older MCP clients registered every host as Codex.
                 case "codex":
                 case "local_codex":
                 case "local-codex":
-                    return AgentKind.LocalCodex;
+                    return AgentKind.Mcp;
                 case "api":
                     return AgentKind.Api;
                 default:

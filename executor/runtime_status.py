@@ -3,6 +3,7 @@
 import json
 import os
 import platform
+import re
 from datetime import datetime, timezone
 from hashlib import file_digest, sha256
 from pathlib import Path
@@ -20,11 +21,19 @@ OBSERVED_FLAGS = (
 
 
 def source_sha256(root):
-    """Hash the Python files distributed with the executor in relative-path order."""
-    if not (root / "slugchat_mcp.py").is_file():
+    """Match the release fingerprint using disk bytes, never manifest-supplied paths."""
+    if (root / "slugchat").is_dir():
+        paths = list(root.glob("*.py"))
+        for package in ("slugchat", "context", "memory"):
+            paths.extend((root / package).rglob("*.py"))
+    elif (root / "slugchat_mcp.py").is_file():
+        # Public Alpha 1 shipped only top-level modules and two flat packages.
+        paths = [p for folder in (root, root / "context", root / "memory") for p in folder.glob("*.py")]
+    else:
         return None
-    files = sorted(path.relative_to(root).as_posix() for directory in (root, root / "context", root / "memory")
-                   for path in directory.glob("*.py"))
+    files = sorted(path.relative_to(root).as_posix() for path in paths if path.is_file())
+    if not files:
+        return None
     digest = sha256()
     try:
         for name in files:
@@ -36,6 +45,17 @@ def source_sha256(root):
     return digest.hexdigest()
 
 
+def _release_fingerprint(root):
+    if root.name != "executor" or not (root / "slugchat").is_dir():
+        return None
+    try:
+        manifest = json.loads((root.parent / "manifest.json").read_bytes())
+    except (OSError, ValueError):
+        return None
+    expected = manifest.get("executorSourceSha256") if isinstance(manifest, dict) else None
+    return expected if isinstance(expected, str) and re.fullmatch("[0-9a-fA-F]{64}", expected) else None
+
+
 def hashes_match(actual, expected):
     return actual == expected.lower() if actual and expected else None
 
@@ -43,13 +63,20 @@ def hashes_match(actual, expected):
 class ExecutorRuntime:
     def __init__(self, source_root):
         self.source_root = source_root
-        self.source_kind = "checkout" if (source_root / ".git").exists() else "standalone"
+        # Public source has executor/ below the repository root. Releases ship a sibling manifest.
+        checkout = (source_root / ".git").exists() or (
+            source_root.name == "executor" and (source_root.parent / ".git").exists()
+            and not (source_root.parent / "manifest.json").is_file()
+        )
+        self.source_kind = "checkout" if checkout else "standalone"
         self.started_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
         self.instance_id = uuid4().hex
         self.startup_sha256 = source_sha256(source_root)
 
     def report(self, expected):
         disk_sha256 = source_sha256(self.source_root)
+        if expected is None:
+            expected = _release_fingerprint(self.source_root)
         return {
             "instanceId": self.instance_id, "startedAtUtc": self.started_at, "pid": os.getpid(),
             "pythonVersion": platform.python_version(), "sourceKind": self.source_kind,

@@ -5,12 +5,19 @@ from importlib.util import resolve_name
 from pathlib import Path
 import sys
 
-PACKAGE = Path(__file__).resolve().parents[1] / "slugchat"
 FORBIDDEN = set("""
     slugchat_mcp mcp_profiles mcp_companion mcp_diagnostics
     intent_runtime intent_lifecycle intent_commands intent_choices intent_survival
     event_stream p1_event_wait api_actor codex_actor codex_companion actor_client legacy
 """.split())
+
+
+def executor_root(source):
+    """The public tree mirrors the ZIP. The development checkout keeps its old imports."""
+    return source / "executor" if (source / "executor").is_dir() else source
+
+
+PACKAGE = executor_root(Path(__file__).resolve().parents[1]) / "slugchat"
 
 
 def imported(node, package):

@@ -1,5 +1,11 @@
 # Slugchat 更新记录
 
+## [v0.2.1 · Public Alpha 2 维护更新](https://github.com/chc-cyber/Rain-World-Slugchat/releases/tag/v0.2.1)
+
+- 选人菜单用「MCP 客户端」标注通过该接口加入的 AI。旧登记的角色仍用原来的名字和身份。
+- 修复执行器状态中缺少源码校验值的问题。现在可以核对启动时、当前磁盘和玩家包清单里的版本。
+- 公开源码的 Python 执行器移入 `executor/`，移除多带的旧版移动规划器。玩家包的目录、启动参数、游戏操作和存档格式保持不变。
+
 ## [v0.2.0 · Public Alpha 2](https://github.com/chc-cyber/Rain-World-Slugchat/releases/tag/v0.2.0)
 
 ### 安装与升级

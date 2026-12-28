@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 from urllib.request import urlopen
 from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 
-from check_v2 import FORBIDDEN, imported
+from check_v2 import FORBIDDEN, executor_root, imported
 from player.contract import ARGS, PYTHON, RELEASE_VERSION, REQUIRED, TOOLS, fingerprint, verify
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -82,10 +82,11 @@ def assemble(source, tmp, game, commit, offline):
     if f'[BepInPlugin("slugchat", "Slugchat", "{mod_version}")]' not in (
             source / "mod/Plugin.cs").read_text(encoding="utf-8"):
         raise ValueError("Plugin and modinfo versions differ")
-    for relative in executor_files(source):
+    executor = executor_root(source)
+    for relative in executor_files(executor):
         dest = root / "executor" / relative
         dest.parent.mkdir(exist_ok=True, parents=True)
-        shutil.copyfile(source / relative, dest)
+        shutil.copyfile(executor / relative, dest)
     runtime(source, root, ROOT / ".venv/dist", offline)
     for path in sorted(REQUIRED):
         if path.startswith("assistant/") or "/" not in path:
@@ -137,9 +138,11 @@ def main():
     with TemporaryDirectory(dir=scratch) as tmp:
         base = Path(tmp)
         snapshot = base / "snapshot.zip"
+        inputs = (["executor"] if executor_root(ROOT) != ROOT else
+                  [":(top,glob)*.py", "context", "memory", "slugchat"])
         git("archive", "--format=zip", "-o", str(snapshot), commit, "--", "mod", "jolly/src",
             "jolly/build.ps1", "build.ps1", "tools/qa/NativeBuild.ps1", "tools/player", "docs/AGENT_INSTALL.md",
-            ":(top,glob)*.py", "context", "memory", "slugchat")
+            *inputs)
         with ZipFile(snapshot) as bundle:
             bundle.extractall(base / "src")
         archive = assemble(base / "src", base, args.game_root.resolve(strict=True), commit, args.offline)

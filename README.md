@@ -2,7 +2,7 @@
 
 **约一只 AI 蛞蝓猫和你一起玩《雨世界》。** 你控制 P1，AI 控制 P2。你们可以一起钻管道，也可以分头找食物，在下雨前约好回哪间避难所。
 
-[下载 Windows 玩家包 · v0.2.0](https://github.com/chc-cyber/Rain-World-Slugchat/releases/download/v0.2.0/Slugchat-v0.2.0-v2-win64.zip) · [校验文件](https://github.com/chc-cyber/Rain-World-Slugchat/releases/download/v0.2.0/SHA256SUMS.txt) · [发行说明](https://github.com/chc-cyber/Rain-World-Slugchat/releases/tag/v0.2.0) · [更新记录](CHANGELOG.md)
+[下载 Windows 玩家包 · v0.2.1](https://github.com/chc-cyber/Rain-World-Slugchat/releases/download/v0.2.1/Slugchat-v0.2.1-v2-win64.zip) · [校验文件](https://github.com/chc-cyber/Rain-World-Slugchat/releases/download/v0.2.1/SHA256SUMS.txt) · [发行说明](https://github.com/chc-cyber/Rain-World-Slugchat/releases/tag/v0.2.1) · [更新记录](CHANGELOG.md)
 
 **Public Alpha 2** 是公开测试版。建议备份存档，先用空闲槽试玩。复杂地形可能卡住，AI 的判断和响应速度也会影响生存。按下面的步骤安装，无需自己安装 Python。
 
@@ -27,9 +27,9 @@
 <details>
 <summary>想让 AI 代装，或重启后接着检查？</summary>
 
-能访问本机文件并运行程序的 AI 可以按[安装指南](https://github.com/chc-cyber/Rain-World-Slugchat/blob/v0.2.0/docs/AGENT_INSTALL.md)操作。把这段话发给它。
+能访问本机文件并运行程序的 AI 可以按[安装指南](https://github.com/chc-cyber/Rain-World-Slugchat/blob/v0.2.1/docs/AGENT_INSTALL.md)操作。把这段话发给它。
 
-> 请阅读 https://github.com/chc-cyber/Rain-World-Slugchat/blob/v0.2.0/docs/AGENT_INSTALL.md ，帮我下载、校验并安装 Slugchat v0.2.0。先核对我使用的软件和准备修改的内容。保留原有设置、角色和存档，不能代办时告诉我下一步点哪里。安装后检查连接，等我邀请再加入游戏。
+> 请阅读 https://github.com/chc-cyber/Rain-World-Slugchat/blob/v0.2.1/docs/AGENT_INSTALL.md ，帮我下载、校验并安装 Slugchat v0.2.1。先核对我使用的软件和准备修改的内容。保留原有设置、角色和存档，不能代办时告诉我下一步点哪里。安装后检查连接，等我邀请再加入游戏。
 
 重启后可以发「请按 %LOCALAPPDATA%\SlugchatPlayer\app\AGENT_INSTALL.md 继续检查连接，保留现有安装。」
 
@@ -41,7 +41,7 @@
 在两个下载文件所在目录打开 PowerShell，运行下面的命令。将第一行结果与第二条命令显示的 ZIP 文件对应的 64 位摘要逐字核对，忽略字母大小写。缺少校验值或结果不一致时先别运行安装程序。
 
 ```powershell
-(Get-FileHash -Algorithm SHA256 -LiteralPath '.\Slugchat-v0.2.0-v2-win64.zip').Hash
+(Get-FileHash -Algorithm SHA256 -LiteralPath '.\Slugchat-v0.2.1-v2-win64.zip').Hash
 Get-Content -LiteralPath '.\SHA256SUMS.txt'
 ```
 
@@ -62,10 +62,12 @@ Get-Content -LiteralPath '.\SHA256SUMS.txt'
 
 - 先让 AI 停稳退席，退出游戏和相关客户端，保留旧下载目录。安装助手会备份被替换的旧模组和配置。记下备份编号，遇到多个同名服务时先核对，别同时启用两套执行器。
 - 新版把菜单放在 Slugchat 内。Remix 只需勾选一个 Slugchat，显示的 **0.4.10** 是插件内部版本。若仍看到独立的旧 AI 菜单，请退出游戏检查旧目录。
-- 回退前退出游戏和客户端。按同一编号取回游戏目录 `Slugchat-backups` 中的旧模组和 `%LOCALAPPDATA%\SlugchatPlayer\backups` 中的旧程序与配置。只恢复本次被替换的项目。详细步骤见包内 README。旧版用户可查阅 [v0.1.0](https://github.com/chc-cyber/Rain-World-Slugchat/releases/tag/v0.1.0)。
+- 回退前退出游戏和客户端。按同一编号取回游戏目录 `Slugchat-backups` 中的旧模组和 `%LOCALAPPDATA%\SlugchatPlayer\backups` 中的旧程序与配置。只恢复本次被替换的项目。详细步骤见包内 README。上一版可查阅 [v0.2.0](https://github.com/chc-cyber/Rain-World-Slugchat/releases/tag/v0.2.0)。
 
 <details>
 <summary>开发者如何从源码构建 Windows 玩家包？</summary>
+
+公开源码和玩家包共用 `executor/` 目录。v2 入口是 `executor/slugchat/adapters/mcp_actor.py`，同级的 `context/`、`memory/` 和共享模块供它调用。直接跑源码时将工作目录设为 `executor/`，用已装依赖的解释器执行 `-m slugchat.adapters.mcp_actor`。通过安装助手接入的玩家无需改配置。
 
 在 Windows x64 上准备 Git、PowerShell 7、64 位 Python 3.11、.NET Framework C# 编译器和本机游戏编译引用。在干净的 Git 检出根目录运行，首次构建需联网下载带哈希的运行环境及依赖。
 
